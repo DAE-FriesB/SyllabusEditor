@@ -9,7 +9,10 @@
     <UseWindowsForms>false</UseWindowsForms>
     <AssemblyName>CourseEditor</AssemblyName>
     <RootNamespace>CourseEditor</RootNamespace>
+    <!-- Release builds pass the tag's version (-p:Version=...); this is the fallback for local builds. -->
     <Version>0.1.0</Version>
+    <!-- Program.Main runs the Velopack hook before WPF starts (install/update/uninstall events). -->
+    <StartupObject>CourseEditor.Program</StartupObject>
     <ApplicationIcon>Assets/app.ico</ApplicationIcon>
     <WebDir>$(MSBuildProjectDirectory)\..\..\web</WebDir>
   </PropertyGroup>
@@ -22,6 +25,7 @@
 
   <ItemGroup>
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4370.26" />
+    <PackageReference Include="Velopack" Version="1.2.161" />
   </ItemGroup>
 
   <!-- the editor UI (web/dist, built with `npm run build`) ships next to the exe as wwwroot/ -->

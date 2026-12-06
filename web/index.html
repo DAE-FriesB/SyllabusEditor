@@ -9,10 +9,14 @@
 <body>
 <div id="app">
   <header id="toolbar">
-    <div class="brand">
-      <img src="./app-icon.svg" alt="">
-      <span class="brand-name">Course Editor</span>
-      <span id="course-title" class="brand-course"></span>
+    <div class="menu brand-menu">
+      <button id="b-course" class="brand" title="Switch course">
+        <img src="./app-icon.svg" alt="">
+        <span class="brand-name">Course Editor</span>
+        <span id="course-title" class="brand-course"></span>
+        <span class="brand-chev" data-icon="chevron"></span>
+      </button>
+      <div class="menu-items" id="m-course"></div>
     </div>
     <div class="tb-group">
       <button id="b-save" data-icon="save" class="icon" title="Save (Ctrl+S) · Save all (Ctrl+Shift+S)"></button>
@@ -55,9 +59,11 @@
     <div class="tb-group">
       <button id="b-mode" data-icon="source" class="icon" title="Markdown source (Ctrl+/)"></button>
       <button id="b-pages" data-icon="pages" class="icon" title="Show the paginated book (last build)"></button>
+      <button id="b-status" data-icon="status" class="icon" title="Review statuses: edit the list and colours, reset for a new semester"></button>
       <div class="menu">
         <button id="b-build" data-icon="build" data-chevron class="icon" title="Build"></button>
         <div class="menu-items" id="m-build">
+          <div class="menu-books"><button data-book="syllabus" class="on">Syllabus</button><button data-book="exercises">Exercises</button></div>
           <button data-job="all">PDF + website <span>python build.py all</span></button>
           <button data-job="pdf">PDF only <span>python build.py pdf</span></button>
           <button data-job="web">Website only <span>python build.py web</span></button>
@@ -78,7 +84,6 @@
 
   <aside id="sidebar">
     <div class="search-box"><span data-icon="search"></span><input id="search" type="search" placeholder="Search all chapters  (Ctrl+Shift+F)" spellcheck="false"></div>
-    <div class="side-title">Chapters</div>
     <div id="outline"></div>
   </aside>
 

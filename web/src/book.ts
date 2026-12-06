@@ -26,6 +26,11 @@ export async function loadBookStyles(assetBase: string) {
       if (r.ok) parts.push(scope(await r.text(), "#editor .ProseMirror"));
     } catch { /* missing stylesheet: editor.css fallbacks still apply */ }
   }
+  // the exercises' colours (orange), only on exercise pages
+  try {
+    const r = await fetch(new URL("assets/css/exercises.css", base).href);
+    if (r.ok) parts.push(scope(await r.text(), "#editor.book-exercises .ProseMirror"));
+  } catch { /* no exercises theme */ }
   let style = document.getElementById("book-css") as HTMLStyleElement | null;
   if (!style) { style = document.createElement("style"); style.id = "book-css"; document.head.appendChild(style); }
   // in a cascade layer, so editor.css (unlayered) always wins for editor-only affordances

@@ -4,7 +4,7 @@
     {
       "name": "editor-dev",
       "runtimeExecutable": "cmd",
-      "runtimeArgs": ["/c", "cd web && set COURSE_ROOT=C:/Users/FRIES~1.BOU/AppData/Local/Temp/claude/s/990442014891/scratchpad/course&& npx vite"],
+      "runtimeArgs": ["/c", "cd web && set COURSE_ROOT=C:/Users/FRIES~1.BOU/AppData/Local/Temp/claude/s/990442014891/scratchpad/course&& set COURSE_RECENT=C:/Users/FRIES~1.BOU/AppData/Local/Temp/claude/s/990442014891/scratchpad/course2&& npx vite"],
       "port": 5178
     }
   ]

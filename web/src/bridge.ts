@@ -1,18 +1,21 @@
 // RPC to the host. In the desktop app that is the WPF window (WebView2 postMessage);
 // under `npm run dev` it is the Vite dev server (vite.config.ts), so the UI can be tested in a browser.
 
-export interface ChapterInfo { file: string; name: string }
+export type Book = "syllabus" | "exercises";
+export interface ChapterInfo { file: string; name: string; book: Book }
 export interface CourseInfo {
   root: string;
   title: string;
   assetBase: string;          // URL that serves the course root (images, diagrams, dist/)
-  chapters: ChapterInfo[];    // chapters/NN-*.md in book order, then frontpage.md
+  chapters: ChapterInfo[];    // chapters/NN-*.md + frontpage.md, then exercises/NN-*.md + exercises/frontpage.md
   git: boolean;
 }
 export interface GitFile { path: string; status: string }
 export interface GitStatus { branch: string; ahead: number; behind: number; files: GitFile[]; error?: string }
 export interface PageMap { stamp: string; pages: Record<string, number>; total: number }
-export type JobKind = "draft" | "web" | "pdf" | "all" | "check" | "pages";
+type BaseJob = "draft" | "web" | "pdf" | "all" | "check" | "pages";
+/** "all" etc. build the syllabus, "ex-all" etc. the exercises (python build.py exercises all) */
+export type JobKind = BaseJob | `ex-${BaseJob}`;
 
 type Pending = { resolve: (v: any) => void; reject: (e: any) => void };
 const pending = new Map<number, Pending>();
@@ -62,6 +65,9 @@ export async function call<T = any>(method: string, params: any = {}): Promise<T
 export const host = {
   course: () => call<CourseInfo | null>("course"),
   openCourse: () => call<CourseInfo | null>("openCourse"),
+  recentCourses: () => call<{ root: string; title: string; exists: boolean }[]>("recentCourses"),
+  switchCourse: (root: string) => call<CourseInfo>("switchCourse", { root }),
+  forgetCourse: (root: string) => call<void>("forgetCourse", { root }),
   readFile: (file: string) => call<string>("readFile", { file }),
   writeFile: (file: string, text: string) => call<void>("writeFile", { file, text }),
   /** pandoc JSON AST of a Markdown string */
@@ -75,7 +81,7 @@ export const host = {
   gitPull: () => call<string>("gitPull"),
   run: (kind: JobKind) => call<number>("run", { kind }),
   cancel: (job: number) => call<void>("cancel", { job }),
-  pageMap: () => call<PageMap | null>("pageMap"),
+  pageMap: (book: Book) => call<PageMap | null>("pageMap", { book }),
   openPath: (file: string) => call<void>("openPath", { file }),
   saveImage: (name: string, base64: string) => call<string>("saveImage", { name, base64 }),
   pickImage: () => call<string | null>("pickImage"),

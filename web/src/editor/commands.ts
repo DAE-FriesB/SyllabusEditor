@@ -40,7 +40,21 @@ export function blockTypeName(state: EditorState): string {
 
 // ------------------------------------------------------------------ commands
 export const setParagraph = setBlockType(S.paragraph);
-export const setHeading = (level: number) => setBlockType(S.heading, { level });
+/** a heading changing level keeps its attributes (id, classes, uid: its review status stays attached) */
+export const setHeading = (level: number): Command => (state, dispatch) => {
+  const { from, to } = state.selection;
+  const tr = state.tr;
+  let other = false;
+  state.doc.nodesBetween(from, to, (n, pos) => {
+    if (!n.isTextblock) return true;
+    if (n.type === S.heading) { if (n.attrs.level !== level) tr.setNodeMarkup(pos, undefined, { ...n.attrs, level }); }
+    else other = true;
+    return false;
+  });
+  if (other) return setBlockType(S.heading, { level })(state, dispatch);
+  if (dispatch && tr.docChanged) dispatch(tr.scrollIntoView());
+  return true;
+};
 export const setCode = setBlockType(S.code_block, { lang: "csharp" });
 
 export const toggleBullet: Command = (state, dispatch) => toggleList(S.bullet_list)(state, dispatch);

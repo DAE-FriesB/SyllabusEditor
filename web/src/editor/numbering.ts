@@ -4,8 +4,9 @@ import { Plugin, PluginKey, type EditorState } from "prosemirror-state";
 import { Decoration, DecorationSet } from "prosemirror-view";
 import type { Node as PMNode } from "prosemirror-model";
 import { IdTracker } from "../core/ids";
+import { uidOf } from "./uids";
 
-export interface HeadingInfo { level: number; text: string; number: string | null; id: string; pos: number }
+export interface HeadingInfo { level: number; text: string; number: string | null; id: string; uid: string; pos: number }
 
 export const isUnnumbered = (n: PMNode) => (n.attrs.classes as string[]).some(c => c === "unnumbered" || c === "-");
 
@@ -25,7 +26,7 @@ export function headings(doc: PMNode, h1Before: number): HeadingInfo[] {
       for (let i = level; i < 6; i++) counters[i] = 0;
       number = counters.slice(0, level).join(".");
     }
-    out.push({ level, text, number, id, pos });
+    out.push({ level, text, number, id, uid: uidOf(n), pos });
     return false;
   });
   return out;

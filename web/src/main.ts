@@ -6,7 +6,7 @@ import { Node as PMNode } from "prosemirror-model";
 import { toggleMark } from "prosemirror-commands";
 import { undo, redo } from "prosemirror-history";
 import { liftListItem, sinkListItem } from "prosemirror-schema-list";
-import { host, on, inDesktop, type CourseInfo, type ChapterInfo, type GitStatus, type JobKind } from "./bridge";
+import { host, on, inDesktop, type CourseInfo, type ChapterInfo, type GitStatus, type JobKind, type Book } from "./bridge";
 import { schema } from "./core/schema";
 import { pandocToDoc, UnsupportedError } from "./core/fromPandoc";
 import { serializeDoc } from "./core/serialize";
@@ -17,6 +17,11 @@ import { nodeViews, ctx } from "./editor/nodeviews";
 import { loadBookStyles } from "./book";
 import { editField, confirmBox, custom, toast } from "./ui/dialogs";
 import { applyIcons, icon } from "./ui/icons";
+import { uidPlugin, assignUids, docUids, missingUids, insertUidsInText, uidOf } from "./editor/uids";
+import { statusPlugin, refreshStatus, pillCtx } from "./editor/statusPills";
+import { loadStatus, setStatus, statusOf, progress, onStatusChange, setTitleLookup, saveStatusNow } from "./status";
+import { openStatusMenu, statusSettings } from "./ui/statusUi";
+import { parse as parseYaml } from "yaml";
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -39,9 +44,34 @@ let course: CourseInfo;
 const chapters: Chapter[] = [];
 let current: Chapter | null = null;
 let view: EditorView;
-let pageMap: Record<string, number> = {};
-let pageStamp = "";
-let pagesOutdated = false;
+// page numbers per book, from the last pagination (dist/index.html, dist-exercises/index.html)
+const BOOKS: Book[] = ["syllabus", "exercises"];
+const BOOK_LABEL: Record<Book, string> = { syllabus: "Syllabus", exercises: "Exercises" };
+const pageMaps: Record<Book, { pages: Record<string, number>; stamp: string; outdated: boolean }> = {
+  syllabus: { pages: {}, stamp: "", outdated: false }, exercises: { pages: {}, stamp: "", outdated: false },
+};
+const pagesOf = (ch: Chapter) => pageMaps[ch.info.book].pages;
+/** per book, from its book.yaml (build.py reads the same keys): number of the first chapter, name of the PDF */
+const bookCfg: Record<Book, { first: number; pdf: string }> = { syllabus: { first: 1, pdf: "book.pdf" }, exercises: { first: 1, pdf: "" } };
+async function loadBookConfig() {
+  for (const [book, file] of [["syllabus", "book.yaml"], ["exercises", "exercises/book.yaml"]] as const) {
+    let y: any = {};
+    try { y = parseYaml(await host.readFile(file)) || {}; } catch { /* no book.yaml: defaults */ }
+    const first = parseInt(y.first_chapter, 10);
+    bookCfg[book].first = Number.isFinite(first) ? first : 1;
+    const title = String(y.title || course.title || "book");
+    bookCfg[book].pdf = String(y.pdf_name || title.replace(/[^\w.-]+/g, "_").replace(/^_+|_+$/g, "") + ".pdf");
+  }
+}
+const syllabusPdf = () => "dist/" + bookCfg.syllabus.pdf;
+const curBook = (): Book => current?.info.book || "syllabus";
+/** job kind for a book: "all" -> "ex-all" for the exercises */
+const jobFor = (book: Book, kind: string) => (book === "exercises" ? "ex-" + kind : kind) as JobKind;
+const jobBook = (kind: JobKind): Book => (kind.startsWith("ex-") ? "exercises" : "syllabus");
+const jobBase = (kind: JobKind) => kind.replace(/^ex-/, "");
+/** the exercises are PDFs only: one per file (build.py exercises pdf), which also gives their page numbers */
+const exercisePdf = (ch: Chapter) => `dist-exercises/${ch.info.name.replace(/\.md$/, "")}.pdf`;
+const paginates = (kind: JobKind) => ["pages", "web", "all"].includes(jobBase(kind)) || (jobBook(kind) === "exercises" && jobBase(kind) === "pdf");
 let git: GitStatus | null = null;
 const jobs = new Map<number, { kind: JobKind; log: string }>();
 let shownJob = 0;
@@ -51,7 +81,7 @@ const expanded = new Set<string>();
 async function loadChapter(info: ChapterInfo, existing?: Chapter): Promise<Chapter> {
   const ch: Chapter = existing || {
     info, savedText: "", savedDoc: null, state: null, mode: "visual", sourceText: "", error: "", dirty: false,
-    numbered: info.file.startsWith("chapters/"), scrollTop: 0, externalChange: false,
+    numbered: /^(chapters|exercises)\/\d\d-/.test(info.file), scrollTop: 0, externalChange: false,
   };
   const text = (await host.readFile(info.file)).replace(/\r\n?/g, "\n");
   ch.savedText = text;
@@ -73,11 +103,12 @@ async function loadChapter(info: ChapterInfo, existing?: Chapter): Promise<Chapt
   return ch;
 }
 
+/** number of this file's first chapter: first_chapter of its book.yaml + the numbered chapters before it in its book */
 function h1Before(ch: Chapter): number {
-  let n = 0;
+  let n = bookCfg[ch.info.book].first;
   for (const c of chapters) {
     if (c === ch) break;
-    if (c.numbered && c.state) n += countChapters(c.state.doc);
+    if (c.info.book === ch.info.book && c.numbered && c.state) n += countChapters(c.state.doc);
   }
   return n;
 }
@@ -85,8 +116,86 @@ function h1Before(ch: Chapter): number {
 function makeState(ch: Chapter, doc: PMNode): EditorState {
   return EditorState.create({
     doc,
-    plugins: plugins(() => save(current), ch.numbered ? [numberingPlugin(h1Before(ch), pageMap)] : []),
+    plugins: plugins(() => save(current), [
+      uidPlugin(u => uidTakenElsewhere(ch, u)), statusPlugin(),
+      ...(ch.numbered ? [numberingPlugin(h1Before(ch), pagesOf(ch))] : []),
+    ]),
   });
+}
+
+// ------------------------------------------------------------------ heading uids & review status
+const uidCache = new WeakMap<PMNode, Set<string>>();
+function uidsOf(ch: Chapter): Set<string> {
+  if (!ch.state) return new Set();
+  let s = uidCache.get(ch.state.doc);
+  if (!s) { s = new Set(docUids(ch.state.doc)); uidCache.set(ch.state.doc, s); }
+  return s;
+}
+const uidTakenElsewhere = (ch: Chapter, u: string) => chapters.some(c => c !== ch && uidsOf(c).has(u));
+const chapterOfUid = (u: string) => chapters.find(c => uidsOf(c).has(u));
+const treeOf = (ch: Chapter) => chapterHeadings(ch).map(h => ({ level: h.level, uid: h.uid }));
+
+function pickStatus(uid: string, anchor: HTMLElement) {
+  openStatusMenu(anchor, uid, id => {
+    const ch = chapterOfUid(uid);
+    setStatus(ch ? treeOf(ch) : [], uid, id);
+  }, () => statusSettings(new Set(chapters.flatMap(c => [...uidsOf(c)]))));
+}
+
+/** status.yaml changed: redraw the pills in every open file and the outline */
+function statusChanged() {
+  for (const ch of chapters) {
+    if (!ch.state) continue;
+    if (ch === current && ch.mode === "visual") view.dispatch(refreshStatus(view.state));
+    else ch.state = ch.state.apply(refreshStatus(ch.state));
+  }
+  renderOutline();
+}
+
+/** save a file whose only change is new uids: edit just its heading lines when that gives the same document */
+async function saveWithUids(ch: Chapter): Promise<boolean> {
+  const doc = ch.state!.doc;
+  const uids: string[] = [];
+  doc.descendants(n => { if (n.type.name === "heading") { uids.push(uidOf(n)); return false; } return n.type.name !== "code_block"; });
+  const text = insertUidsInText(ch.savedText, uids);
+  if (text !== null) {
+    try {
+      const check = pandocToDoc(JSON.parse(await host.parse(text)), text);
+      if (check.eq(doc)) {
+        await host.writeFile(ch.info.file, text);
+        ch.savedText = ch.sourceText = text;
+        ch.savedDoc = doc;
+        ch.dirty = false;
+        ch.externalChange = false;
+        afterSave(ch);
+        return true;
+      }
+    } catch { /* fall back to a normal save */ }
+  }
+  return save(ch, true);
+}
+
+/** give every heading in every file a uid; files without unsaved changes are saved right away */
+async function addUids() {
+  const seen = new Set<string>();
+  let files = 0, saved = 0;
+  for (const ch of chapters) {
+    if (!ch.state || ch.mode !== "visual") { for (const u of uidsOf(ch)) seen.add(u); continue; }
+    const tr = assignUids(ch.state, u => seen.has(u));
+    if (tr) {
+      tr.setMeta("uids", true).setMeta("addToHistory", false);
+      const wasDirty = isDirty(ch);
+      if (ch === current) view.dispatch(tr); else ch.state = ch.state.apply(tr);
+      files++;
+      if (!wasDirty && await saveWithUids(ch)) saved++;
+      else if (ch !== current) ch.dirty = true;
+    }
+    for (const u of uidsOf(ch)) seen.add(u);
+  }
+  updateBanner();
+  renderOutline();
+  updateTitle();
+  toast(files ? `Added ids in ${files} file(s)` + (saved < files ? ` (${files - saved} with unsaved changes: save them to keep the ids)` : "") : "Every heading already has an id", "ok");
 }
 
 // ------------------------------------------------------------------ editor view
@@ -123,6 +232,7 @@ function markDirtySoon() {
     if (!current?.state) return;
     const d = !current.savedDoc || !current.state.doc.eq(current.savedDoc);
     if (d !== current.dirty) { current.dirty = d; renderOutline(); updateTitle(); }
+    if (!$("banner").hidden && $("banner").className === "info") updateBanner();
     else if (d) renderOutlineSoon();
     else renderOutlineSoon();
   }, 250);
@@ -134,13 +244,21 @@ async function openChapter(ch: Chapter, focusPos?: number) {
     current.scrollTop = $("scroller").scrollTop;
     if (current.mode === "source") current.sourceText = $<HTMLTextAreaElement>("source").value;
   }
+  const bookChanged = current?.info.book !== ch.info.book;
   current = ch;
+  if (bookChanged) {
+    $("editor").classList.toggle("book-exercises", ch.info.book === "exercises");   // orange (assets/css/exercises.css)
+    buildBook = ch.info.book;
+    updateBuildMenu();
+    updatePagesStatus();
+    if (pagesShown) { pagesShown = false; togglePages(); }
+  }
   ctx.fileDir = ch.info.file.includes("/") ? ch.info.file.slice(0, ch.info.file.lastIndexOf("/") + 1) : "";
   expanded.add(ch.info.file);
   showMode();
   if (ch.mode === "visual" && ch.state) {
     // section numbers depend on the chapters before this one: refresh on every switch
-    if (ch.numbered) ch.state = ch.state.apply(setNumbering(ch.state, { h1Before: h1Before(ch), pages: pageMap }));
+    if (ch.numbered) ch.state = ch.state.apply(setNumbering(ch.state, { h1Before: h1Before(ch), pages: pagesOf(ch) }));
     view.updateState(ch.state);
     requestAnimationFrame(() => {
       if (focusPos !== undefined) revealPos(focusPos);
@@ -231,7 +349,7 @@ async function save(ch: Chapter | null, quiet = false): Promise<boolean> {
     ch.dirty = false;
     ch.externalChange = false;
     if (!quiet) toast(`Saved ${ch.info.name}`, "ok");
-    afterSave();
+    afterSave(ch);
     return true;
   } catch (e: any) {
     toast(`Could not save ${ch.info.name}: ${e.message || e}`, "error");
@@ -246,13 +364,13 @@ async function saveAll(quiet = false) {
   return n;
 }
 
-function afterSave() {
-  pagesOutdated = true;
+function afterSave(ch: Chapter) {
+  pageMaps[ch.info.book].outdated = true;
   renderOutline();
   updateTitle();
   updatePagesStatus();
   refreshGit();
-  if ($<HTMLInputElement>("auto-pages").checked) schedulePagination();
+  if ($<HTMLInputElement>("auto-pages").checked) schedulePagination(ch.info.book);
 }
 
 function updateTitle() {
@@ -284,7 +402,25 @@ function renderOutline() {
   const scroll = box.scrollTop;
   box.innerHTML = "";
   const curHeading = current?.state ? currentHeading() : null;
+  let book: Book | null = null;
   for (const ch of chapters) {
+    if (ch.info.book !== book) {
+      book = ch.info.book;
+      const t = document.createElement("div");
+      t.className = "side-title";
+      const b = book;
+      const pr = progress(chapters.filter(c => c.info.book === b).flatMap(c => chapterHeadings(c).map(h => h.uid).filter(Boolean)));
+      t.append(span("", BOOK_LABEL[book]));
+      if (pr.total) {
+        const pct = Math.round(100 * pr.done / pr.total);
+        const bar = span("book-prog", `${pct}%`);
+        bar.title = `${pr.done} of ${pr.total} headings checked`;
+        bar.style.setProperty("--p", pct + "%");
+        t.append(bar);
+      }
+      box.appendChild(t);
+    }
+    const pageMap = pagesOf(ch);
     const hs = chapterHeadings(ch);
     const h1 = hs.find(h => h.level === 1);
     const wrap = document.createElement("div");
@@ -293,8 +429,14 @@ function renderOutline() {
     row.className = "ch-row";
     const tog = span("ch-toggle", hs.length > 1 ? (expanded.has(ch.info.file) ? "▾" : "▸") : "");
     tog.onclick = e => { e.stopPropagation(); expanded.has(ch.info.file) ? expanded.delete(ch.info.file) : expanded.add(ch.info.file); renderOutline(); };
-    row.append(tog, span("num", h1?.number ?? ""), span("ttl", h1?.text || ch.info.name));
+    row.append(tog, statusDot(h1?.uid), span("num", h1?.number ?? ""), span("ttl", h1?.text || ch.info.name));
     if (ch.error) row.append(span("err-dot", "!"));
+    const cp = progress(hs.map(h => h.uid).filter(Boolean));
+    if (cp.total) {
+      const p = span("prog" + (cp.done === cp.total ? " complete" : ""), `${cp.done}/${cp.total}`);
+      p.title = `${cp.done} of ${cp.total} headings checked (ignored ones not counted)`;
+      row.append(p);
+    }
     if (isDirty(ch)) row.append(span("dirty-dot", ""));
     if (h1?.number && pageMap[h1.number] !== undefined) row.append(span("pg", String(pageMap[h1.number])));
     row.title = ch.info.file;
@@ -306,7 +448,7 @@ function renderOutline() {
       if (h.level === 1 || h.level > 3) continue;
       const r = document.createElement("div");
       r.className = `hd-row l${h.level}` + (ch === current && curHeading && curHeading.pos === h.pos ? " current" : "");
-      r.append(span("num", h.number ?? ""), span("ttl", h.text));
+      r.append(statusDot(h.uid), span("num", h.number ?? ""), span("ttl", h.text));
       if (h.number && pageMap[h.number] !== undefined) r.append(span("pg", String(pageMap[h.number])));
       r.title = h.text;
       r.onclick = () => openChapter(ch, h.pos);
@@ -379,6 +521,18 @@ function textOffsetToPos(block: PMNode, blockPos: number, k: number): number {
 
 const span = (cls: string, text: string) => { const s = document.createElement("span"); s.className = cls; s.textContent = text; return s; };
 
+/** coloured dot with the review status of a heading (click: change it) */
+function statusDot(uid: string | undefined): HTMLElement {
+  const d = span("sdot", "");
+  if (!uid) { d.classList.add("none"); d.title = "No id yet: no review status"; return d; }
+  const st = statusOf(uid);
+  d.style.setProperty("--c", st.color);
+  d.classList.add("role-" + st.role);
+  d.title = st.label + " (click to change)";
+  d.onclick = e => { e.stopPropagation(); pickStatus(uid, d); };
+  return d;
+}
+
 function currentHeading(): HeadingInfo | null {
   if (!current?.state) return null;
   const pos = view.state.selection.from;
@@ -399,8 +553,8 @@ function updatePos() {
       // nearest page number at or above the cursor
       const hs = chapterHeadings(current!);
       for (let i = hs.indexOf(h); i >= 0; i--) {
-        const p = hs[i].number ? pageMap[hs[i].number!] : undefined;
-        if (p !== undefined) { text += `  ·  page ≈ ${p}${pagesOutdated ? " (before your last edits)" : ""}`; break; }
+        const p = hs[i].number ? pagesOf(current!)[hs[i].number!] : undefined;
+        if (p !== undefined) { text += `  ·  page ≈ ${p}${pageMaps[curBook()].outdated ? " (before your last edits)" : ""}`; break; }
       }
     }
   }
@@ -461,6 +615,7 @@ function wireToolbar() {
   };
   $("b-mode").onclick = () => toggleMode();
   $("b-pages").onclick = () => togglePages();
+  $("b-status").onclick = () => statusSettings(new Set(chapters.flatMap(c => [...uidsOf(c)])));
   $("b-commit").onclick = () => commitDialog(false);
   $("b-publish").onclick = () => publish();
 
@@ -468,8 +623,18 @@ function wireToolbar() {
   $("b-build").onclick = e => { e.stopPropagation(); menu.classList.toggle("open"); };
   document.addEventListener("click", () => menu.classList.remove("open"));
   menu.querySelectorAll<HTMLButtonElement>("[data-job]").forEach(b => (b.onclick = () => startJob(b.dataset.job as JobKind)));
+  // which book the Build menu builds: follows the open file, can be switched in the menu
+  menu.querySelectorAll<HTMLButtonElement>("[data-book]").forEach(b => (b.onclick = e => { e.stopPropagation(); buildBook = b.dataset.book as Book; updateBuildMenu(); }));
   menu.querySelectorAll<HTMLButtonElement>("[data-open]").forEach(b => (b.onclick = () => host.openPath(b.dataset.open!).catch(e => toast(String(e.message || e), "error"))));
   $("b-log").onclick = () => { $("log").hidden = false; };
+  const cmenu = $("b-course").parentElement!;
+  $("b-course").onclick = async e => {
+    e.stopPropagation();
+    menu.classList.remove("open");
+    if (cmenu.classList.toggle("open")) await renderCourseMenu();
+  };
+  $("m-course").addEventListener("click", e => e.stopPropagation());
+  document.addEventListener("click", () => cmenu.classList.remove("open"));
   $("log-close").onclick = () => { $("log").hidden = true; };
   $("log-cancel").onclick = () => { if (shownJob) host.cancel(shownJob); };
 
@@ -478,7 +643,7 @@ function wireToolbar() {
 
   const auto = $<HTMLInputElement>("auto-pages");
   auto.checked = localStorage.getItem("autoPages") === "1";
-  auto.onchange = () => { localStorage.setItem("autoPages", auto.checked ? "1" : "0"); if (auto.checked && pagesOutdated) schedulePagination(); };
+  auto.onchange = () => { localStorage.setItem("autoPages", auto.checked ? "1" : "0"); if (auto.checked) for (const b of BOOKS) if (pageMaps[b].outdated) schedulePagination(b); };
 
   document.addEventListener("keydown", e => {
     const mod = e.ctrlKey || e.metaKey;
@@ -536,17 +701,21 @@ function togglePages() {
   $("b-pages").classList.toggle("on", pagesShown);
   if (pagesShown) {
     const f = $<HTMLIFrameElement>("pages");
-    f.src = new URL("dist/index.html?t=" + encodeURIComponent(pageStamp), new URL(course.assetBase, location.href)).href;
+    // the syllabus: its paginated web viewer; an exercise: its own PDF
+    const path = curBook() === "exercises" ? exercisePdf(current!) : "dist/index.html";
+    f.src = new URL(path + "?t=" + encodeURIComponent(pageMaps[curBook()].stamp), new URL(course.assetBase, location.href)).href;
   }
   if (current) showMode();
 }
 
-async function refreshPageMap() {
-  const pm = await host.pageMap().catch(() => null);
-  pageMap = pm?.pages || {};
-  pageStamp = pm?.stamp || "";
+async function refreshPageMap(books: Book[] = BOOKS) {
+  for (const book of books) {
+    const pm = await host.pageMap(book).catch(() => null);
+    pageMaps[book].pages = pm?.pages || {};
+    pageMaps[book].stamp = pm?.stamp || "";
+  }
   for (const ch of chapters) {
-    if (ch.state && ch.numbered) ch.state = ch.state.apply(setNumbering(ch.state, { pages: pageMap }));
+    if (ch.state && ch.numbered && books.includes(ch.info.book)) ch.state = ch.state.apply(setNumbering(ch.state, { pages: pagesOf(ch) }));
   }
   if (current?.state && current.mode === "visual") view.updateState(current.state);
   updatePagesStatus();
@@ -555,21 +724,42 @@ async function refreshPageMap() {
 
 function updatePagesStatus() {
   const el = $("s-pages");
-  const running = [...jobs.values()].some(j => j.kind === "pages" || j.kind === "web" || j.kind === "all");
+  const book = curBook(), pm = pageMaps[book];
+  const running = [...jobs.values()].some(j => jobBook(j.kind) === book && paginates(j.kind));
   if (running) { el.innerHTML = '<span class="spin"></span>updating page numbers…'; return; }
-  if (!pageStamp) { el.textContent = "no page numbers yet (Build → Website)"; return; }
-  const when = new Date(pageStamp);
-  el.textContent = `pages from ${when.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` + (pagesOutdated ? " · outdated" : "");
+  if (!pm.stamp) { el.textContent = `no page numbers yet (Build → ${book === "exercises" ? "PDFs" : "Website"})`; return; }
+  const when = new Date(pm.stamp);
+  el.textContent = `pages from ${when.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` + (pm.outdated ? " · outdated" : "");
   el.title = `Page numbers come from the last pagination (${when.toLocaleString()})`;
 }
 
 let paginationTimer = 0;
-function schedulePagination() {
+const paginationWanted = new Set<Book>();
+function schedulePagination(book?: Book) {
+  if (book) paginationWanted.add(book);
   clearTimeout(paginationTimer);
   paginationTimer = window.setTimeout(() => {
-    if ([...jobs.values()].some(j => j.kind !== "check")) { schedulePagination(); return; }
-    startJob("pages", true);
+    if ([...jobs.values()].some(j => jobBase(j.kind) !== "check")) { schedulePagination(); return; }
+    for (const b of paginationWanted) startJob(jobFor(b, "pages"), true);
+    paginationWanted.clear();
   }, 4000);
+}
+
+let buildBook: Book = "syllabus";
+function updateBuildMenu() {
+  const m = $("m-build");
+  m.querySelectorAll<HTMLButtonElement>("[data-book]").forEach(b => b.classList.toggle("on", b.dataset.book === buildBook));
+  const ex = buildBook === "exercises";
+  m.querySelectorAll<HTMLButtonElement>("[data-job]").forEach(b => {
+    const base = b.dataset.base || (b.dataset.base = b.dataset.job!);
+    b.dataset.job = jobFor(buildBook, base);
+    b.hidden = ex && (base === "all" || base === "web");     // the exercises are PDFs only
+    b.firstChild!.textContent = ex && base === "pdf" ? "PDFs, one per exercise " : (b.dataset.label || (b.dataset.label = b.firstChild!.textContent!));
+    b.querySelector("span")!.textContent = `python build.py ${ex ? "exercises " : ""}${base}`;
+  });
+  const pdf = m.querySelector<HTMLButtonElement>("[data-open]")!;
+  pdf.dataset.open = ex ? "dist-exercises" : syllabusPdf();
+  pdf.textContent = ex ? "Open the exercise PDFs folder" : "Open last PDF";
 }
 
 // ------------------------------------------------------------------ build jobs
@@ -584,14 +774,15 @@ async function startJob(kind: JobKind, background = false) {
   try {
     const id = await host.run(kind);
     jobs.set(id, { kind, log: "" });
-    if (!background) { shownJob = id; $("log-text").textContent = ""; $("log").hidden = false; $("log-title").textContent = `Build log – python build.py ${kind === "pages" ? "web" : kind}`; }
+    const ex = jobBook(kind) === "exercises" ? "exercises " : "", base = jobBase(kind);
+    if (!background) { shownJob = id; $("log-text").textContent = ""; $("log").hidden = false; $("log-title").textContent = `Build log – python build.py ${ex}${base === "pages" ? "web" : base}`; }
     updateJobStatus();
   } catch (e: any) { toast(`Could not start the build: ${e.message || e}`, "error"); }
 }
 
 function updateJobStatus() {
   const running = [...jobs.entries()];
-  $("s-job").innerHTML = running.length ? `<span class="spin"></span>${running.map(([, j]) => (j.kind === "pages" ? "paginating" : "build " + j.kind)).join(", ")}` : "";
+  $("s-job").innerHTML = running.length ? `<span class="spin"></span>${running.map(([, j]) => (jobBase(j.kind) === "pages" ? "paginating " : "build " + jobBase(j.kind) + " ") + BOOK_LABEL[jobBook(j.kind)].toLowerCase()).join(", ")}` : "";
   $("log-cancel").hidden = !jobs.has(shownJob);
   updatePagesStatus();
 }
@@ -608,17 +799,23 @@ function wireJobs() {
     jobs.delete(id);
     updateJobStatus();
     const ok = code === 0;
-    if (kind === "pages" || kind === "web" || kind === "all") {
-      if (ok) { pagesOutdated = chapters.some(isDirty); await refreshPageMap(); if (pagesShown) { pagesShown = false; togglePages(); } }
+    const book = jobBook(kind), base = jobBase(kind), label = BOOK_LABEL[book].toLowerCase();
+    if (paginates(kind)) {
+      if (ok) {
+        pageMaps[book].outdated = chapters.some(c => c.info.book === book && isDirty(c));
+        await refreshPageMap([book]);
+        if (pagesShown) { pagesShown = false; togglePages(); }
+      }
     }
-    if (kind === "pages") {
+    if (base === "pages") {
       if (!ok) toast("Background pagination failed (see Build log)", "error", { label: "Show log", run: () => { shownJob = id; $("log-text").textContent = j?.log || ""; $("log").hidden = false; } });
       return;
     }
-    if (!ok) { toast(`build ${kind} failed (exit ${code})`, "error"); $("log").hidden = false; return; }
-    if (kind === "pdf" || kind === "all") toast("PDF built", "ok", { label: "Open PDF", run: () => host.openPath("dist/Platform_Development_4.pdf") });
-    else if (kind === "check") toast(/check: OK/.test(j?.log || "") ? "Check: no problems" : "Check found problems (see log)", /check: OK/.test(j?.log || "") ? "ok" : "error");
-    else toast(`build ${kind} finished`, "ok");
+    if (!ok) { toast(`build ${base} (${label}) failed (exit ${code})`, "error"); $("log").hidden = false; return; }
+    if (book === "exercises" && base === "pdf") toast("Exercise PDFs built", "ok", { label: "Open folder", run: () => host.openPath("dist-exercises") });
+    else if (base === "pdf" || base === "all") toast(`PDF built (${label})`, "ok", { label: "Open PDF", run: () => host.openPath(syllabusPdf()) });
+    else if (base === "check") toast(/check: OK/.test(j?.log || "") ? "Check: no problems" : "Check found problems (see log)", /check: OK/.test(j?.log || "") ? "ok" : "error");
+    else toast(`build ${base} (${label}) finished`, "ok");
   });
 }
 
@@ -702,9 +899,77 @@ async function publish(skipCommitCheck = false) {
   try {
     toast("Publishing…", "info");
     await host.gitPush();
-    toast("Published. GitHub Actions now builds the PDF + site and deploys it to Firebase (a few minutes).", "ok");
+    toast("Published. If the course has a GitHub Actions workflow, it now builds and deploys the course (a few minutes).", "ok");
   } catch (e: any) { toast("Push failed: " + (e.message || e), "error"); }
   refreshGit();
+}
+
+// ------------------------------------------------------------------ switching course
+let leaving = false;
+/** before leaving this course: unsaved files and running builds */
+async function readyToLeave(): Promise<boolean> {
+  if (jobs.size) { toast("A build is still running: wait for it or cancel it first", "error"); return false; }
+  const dirty = chapters.filter(isDirty);
+  if (dirty.length) {
+    const c = await confirmBox("Unsaved changes", `${dirty.map(d => d.info.name).join(", ")} ha${dirty.length > 1 ? "ve" : "s"} unsaved changes.`, [
+      { label: "Cancel", value: "" }, { label: "Discard", value: "discard" }, { label: "Save all", value: "save", primary: true },
+    ]);
+    if (!c) return false;
+    if (c === "save") await saveAll(true);
+  }
+  await saveStatusNow().catch(() => {});
+  if (current) localStorage.setItem("lastFile:" + course.root, current.info.file);
+  return true;
+}
+/** the new course is set in the host: start the editor again on it */
+function reopen() { leaving = true; location.reload(); }
+
+async function renderCourseMenu() {
+  const m = $("m-course");
+  m.innerHTML = "";
+  const label = document.createElement("div");
+  label.className = "menu-label";
+  label.textContent = "Courses";
+  m.append(label);
+  const recent = await host.recentCourses().catch(() => [] as { root: string; title: string; exists: boolean }[]);
+  if (!recent.some(r => r.root.toLowerCase() === course.root.toLowerCase())) recent.unshift({ root: course.root, title: course.title, exists: true });
+  for (const r of recent) {
+    const here = r.root.toLowerCase() === course.root.toLowerCase();
+    const b = document.createElement("button");
+    b.className = "course" + (here ? " on" : "") + (r.exists ? "" : " missing");
+    const t = document.createElement("b");
+    t.textContent = r.title;
+    const p = document.createElement("span");
+    p.textContent = "\u200e" + r.root;          // rtl ellipsis keeps the end of the path visible
+    b.append(t, p);
+    b.title = r.exists ? r.root : `${r.root} (not found)`;
+    if (!here) {
+      const x = document.createElement("i");
+      x.textContent = "✕";
+      x.title = "Remove from this list";
+      x.onclick = async e => { e.stopPropagation(); await host.forgetCourse(r.root); renderCourseMenu(); };
+      b.append(x);
+    }
+    b.onclick = async () => {
+      $("b-course").parentElement!.classList.remove("open");
+      if (here) return;
+      if (!r.exists) { toast(`${r.root} was not found`, "error"); return; }
+      if (!(await readyToLeave())) return;
+      try { await host.switchCourse(r.root); reopen(); } catch (e: any) { toast(String(e.message || e), "error"); }
+    };
+    m.append(b);
+  }
+  m.append(document.createElement("hr"));
+  const open = document.createElement("button");
+  open.textContent = "Open course folder…";
+  open.title = "A course repository: the folder with book.yaml and chapters/";
+  open.onclick = async () => {
+    $("b-course").parentElement!.classList.remove("open");
+    if (!(await readyToLeave())) return;
+    const c = await host.openCourse().catch(() => null);
+    if (c && c.root.toLowerCase() !== course.root.toLowerCase()) reopen();
+  };
+  m.append(open);
 }
 
 // ------------------------------------------------------------------ external changes & closing
@@ -728,6 +993,16 @@ function updateBanner() {
     keep.onclick = () => { ch.externalChange = false; updateBanner(); };
     b.append(reload, keep);
     b.hidden = false;
+  } else if (ch.state && ch.mode === "visual" && missingUids(ch.state.doc)) {
+    const n = missingUids(ch.state.doc);
+    b.className = "info";
+    b.append(span("", `${n} heading${n > 1 ? "s" : ""} in this file ha${n > 1 ? "ve" : "s"} no id yet, so ${n > 1 ? "they" : "it"} can't get a review status.`));
+    const add = document.createElement("button");
+    add.textContent = "Add ids to all files";
+    add.title = 'Adds {uid="…"} to every heading without one, in every file, and saves the files that have no unsaved changes';
+    add.onclick = () => addUids();
+    b.append(add);
+    b.hidden = false;
   } else b.hidden = true;
 }
 
@@ -745,6 +1020,7 @@ function wireHostEvents() {
     } else { ch.externalChange = true; if (ch === current) updateBanner(); }
   });
   on("closing", async () => {
+    await saveStatusNow().catch(() => {});
     const dirty = chapters.filter(isDirty);
     if (!dirty.length) return host.confirmClose(true);
     const c = await confirmBox("Unsaved changes", `${dirty.map(d => d.info.name).join(", ")} ha${dirty.length > 1 ? "ve" : "s"} unsaved changes.`, [
@@ -754,7 +1030,7 @@ function wireHostEvents() {
     if (c === "save") await saveAll(true);
     host.confirmClose(true);
   });
-  window.addEventListener("beforeunload", e => { if (!inDesktop && chapters.some(isDirty)) e.preventDefault(); });
+  window.addEventListener("beforeunload", e => { if (!leaving && !inDesktop && chapters.some(isDirty)) e.preventDefault(); });
 }
 
 // ------------------------------------------------------------------ start
@@ -774,13 +1050,21 @@ async function start() {
   ctx.assetBase = course.assetBase;
   ctx.render = md => host.render(md);
   await loadBookStyles(course.assetBase);
+  await loadBookConfig();
+  await loadStatus().catch(e => toast(String(e.message || e), "error"));
+  pillCtx.open = pickStatus;
+  onStatusChange(statusChanged);
+  setTitleLookup(uid => {
+    const ch = chapterOfUid(uid);
+    const h = ch && chapterHeadings(ch).find(x => x.uid === uid);
+    return h ? `${ch!.info.name.replace(/\.md$/, "")} › ${h.number ? h.number + " " : ""}${h.text}` : "";
+  });
   $("outline").textContent = "Loading chapters…";
   const loaded = await Promise.all(course.chapters.map(info => loadChapter(info)));
   chapters.push(...loaded);
   // states were created before all chapters were known: recompute numbering offsets
   for (const ch of chapters) if (ch.state && ch.numbered) ch.state = ch.state.apply(setNumbering(ch.state, { h1Before: h1Before(ch) }));
   await refreshPageMap();
-  pagesOutdated = false;
   updatePagesStatus();
   const last = localStorage.getItem("lastFile:" + course.root);
   await openChapter(chapters.find(ch => ch.info.file === last) || chapters[0]);

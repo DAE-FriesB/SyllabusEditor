@@ -74,3 +74,15 @@
 @keyframes ProseMirror-cursor-blink { to { visibility: hidden; } }
 #editor .ProseMirror-focused .ProseMirror-gapcursor { display: block; }
 #editor .ProseMirror .search-hit { background: #ffe58a; }
+
+/* review status pill (status.yaml) in the right page margin */
+#editor .status-pill {
+  position: absolute; right: -24mm; top: 50%; transform: translateY(-50%); max-width: 21mm;
+  font: 600 7pt/1 "Segoe UI", sans-serif; letter-spacing: 0; text-transform: none; font-style: normal;
+  padding: 3px 6px; border-radius: 999px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  cursor: pointer; user-select: none; box-shadow: 0 0 0 1px rgba(0,0,0,.06); transition: opacity .12s, filter .12s;
+}
+#editor .status-pill:hover { filter: brightness(1.08); box-shadow: 0 0 0 2px rgba(0,0,0,.15); }
+#editor .status-pill.role-ignore { opacity: 0; }
+#editor h1:hover > .status-pill.role-ignore, #editor h2:hover > .status-pill.role-ignore, #editor h3:hover > .status-pill.role-ignore,
+#editor h4:hover > .status-pill.role-ignore, #editor h5:hover > .status-pill.role-ignore, #editor h6:hover > .status-pill.role-ignore { opacity: .75; }

@@ -5,7 +5,7 @@
 //
 //   npm run roundtrip -- <course repo> [--write <outdir>]
 import { execFileSync } from "node:child_process";
-import { readFileSync, readdirSync, writeFileSync, mkdirSync } from "node:fs";
+import { readFileSync, readdirSync, writeFileSync, mkdirSync, existsSync } from "node:fs";
 import { join, basename } from "node:path";
 import { pandocToDoc } from "../src/core/fromPandoc";
 import { serializeDoc } from "../src/core/serialize";
@@ -33,9 +33,11 @@ function firstDiff(a: any, b: any, path = ""): string | null {
 }
 
 const files = [
-  ...readdirSync(join(repo, "chapters")).filter(f => /^\d\d-.*\.md$/.test(f)).map(f => join(repo, "chapters", f)),
+  ...["chapters", "exercises"].filter(d => existsSync(join(repo, d)))
+    .flatMap(d => readdirSync(join(repo, d)).filter(f => /^\d\d-.*\.md$/.test(f)).map(f => join(repo, d, f))),
   join(repo, "frontpage.md"),
-].filter(f => !only || basename(f).includes(only));
+  join(repo, "exercises", "frontpage.md"),
+].filter(f => existsSync(f) && (!only || basename(f).includes(only)));
 
 let bad = 0;
 for (const f of files) {

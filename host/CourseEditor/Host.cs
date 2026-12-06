@@ -1,4 +1,4 @@
-using System.Diagnostics;
+﻿using System.Diagnostics;
 using System.IO;
 using System.Text;
 using System.Text.Json;
@@ -42,6 +42,9 @@ public sealed partial class Host : IDisposable
     {
         CourseRoot = Path.GetFullPath(dir).TrimEnd('\\');
         _settings.LastCourse = CourseRoot;
+        _settings.RecentCourses.RemoveAll(r => string.Equals(r, CourseRoot, StringComparison.OrdinalIgnoreCase));
+        _settings.RecentCourses.Insert(0, CourseRoot);
+        if (_settings.RecentCourses.Count > 10) _settings.RecentCourses.RemoveRange(10, _settings.RecentCourses.Count - 10);
         _settings.Save();
         _jobs.CourseRoot = CourseRoot;
         Watch();
@@ -74,6 +77,18 @@ public sealed partial class Host : IDisposable
         {
             case "course": return CourseInfo();
             case "openCourse": return OnUi(PickCourse);
+            case "recentCourses": return _settings.RecentCourses.Select(r => new { root = r, title = BookTitle(r), exists = IsCourse(r) }).ToList();
+            case "switchCourse":
+            {
+                var dir = S("root");
+                if (!IsCourse(dir)) throw new InvalidOperationException($"{dir} is not a course folder (it has no chapters/ folder)");
+                SetCourse(dir);
+                return CourseInfo();
+            }
+            case "forgetCourse":
+                _settings.RecentCourses.RemoveAll(r => string.Equals(r, S("root"), StringComparison.OrdinalIgnoreCase));
+                _settings.Save();
+                return null;
             case "readFile": return await File.ReadAllTextAsync(Resolve(S("file")), Encoding.UTF8);
             case "writeFile": WriteFile(S("file"), S("text")); return null;
             case "parse": return await Proc.Run("pandoc", ["-f", Reader, "-t", "json"], Root, S("markdown"));
@@ -90,7 +105,9 @@ public sealed partial class Host : IDisposable
             case "gitPull": return await Proc.Run("git", ["pull", "--ff-only"], Root, timeout: TimeSpan.FromMinutes(3));
             case "run": return _jobs.Start(S("kind"));
             case "cancel": _jobs.Cancel((int)p["job"]!); return null;
-            case "pageMap": return PageMap.Read(Path.Combine(Root, "dist", "index.html"));
+            case "pageMap": return S("book") == "exercises"
+                ? PageMap.ReadJson(Path.Combine(Root, "dist-exercises", "pages.json"))     // one PDF per exercise, no viewer
+                : PageMap.Read(Path.Combine(Root, "dist", "index.html"));
             case "openPath":
             {
                 var f = S("file");
@@ -121,20 +138,39 @@ public sealed partial class Host : IDisposable
     }
 
     // ------------------------------------------------------------------ course
+    /// <summary>the title in a course's book.yaml (or its folder name)</summary>
+    static string BookTitle(string dir)
+    {
+        try
+        {
+            var yaml = Path.Combine(dir, "book.yaml");
+            if (File.Exists(yaml))
+            {
+                var m = Regex.Match(File.ReadAllText(yaml), @"^title:\s*(.+)$", RegexOptions.Multiline);
+                if (m.Success) return m.Groups[1].Value.Trim().Trim('"', '\'');
+            }
+        }
+        catch { /* unreadable: use the folder name */ }
+        var name = Path.GetFileName(dir.TrimEnd('\\'));
+        return name.Length > 0 ? name : dir;
+    }
+
     object? CourseInfo()
     {
         if (CourseRoot == null) return null;
-        var title = "Course";
-        var yaml = Path.Combine(Root, "book.yaml");
-        if (File.Exists(yaml))
+        var title = BookTitle(Root);
+        // the syllabus (chapters/ + frontpage.md), then the exercises (exercises/ + exercises/frontpage.md), each in book order
+        var chapters = new List<object>();
+        foreach (var (dir, book) in new[] { ("chapters", "syllabus"), ("exercises", "exercises") })
         {
-            var m = Regex.Match(File.ReadAllText(yaml), @"^title:\s*(.+)$", RegexOptions.Multiline);
-            if (m.Success) title = m.Groups[1].Value.Trim().Trim('"', '\'');
+            var full = Path.Combine(Root, dir);
+            if (!Directory.Exists(full)) continue;
+            chapters.AddRange(Directory.GetFiles(full, "*.md").Select(Path.GetFileName)
+                .Where(f => Regex.IsMatch(f!, @"^\d\d-.*\.md$")).OrderBy(f => f, StringComparer.Ordinal)
+                .Select(f => new { file = dir + "/" + f, name = f!, book }));
+            var front = book == "syllabus" ? "frontpage.md" : dir + "/frontpage.md";
+            if (File.Exists(Path.Combine(Root, front))) chapters.Add(new { file = front, name = front, book });
         }
-        var chapters = Directory.GetFiles(Path.Combine(Root, "chapters"), "*.md")
-            .Select(Path.GetFileName).Where(f => Regex.IsMatch(f!, @"^\d\d-.*\.md$")).OrderBy(f => f, StringComparer.Ordinal)
-            .Select(f => new { file = "chapters/" + f, name = f! }).ToList();
-        if (File.Exists(Path.Combine(Root, "frontpage.md"))) chapters.Add(new { file = "frontpage.md", name = "frontpage.md" });
         return new { root = Root, title, assetBase = "/course/", chapters, git = Directory.Exists(Path.Combine(Root, ".git")) };
     }
 

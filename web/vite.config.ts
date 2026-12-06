@@ -19,7 +19,10 @@ function run(cmd: string, args: string[], cwd: string, input?: string): Promise<
 }
 
 function devHost(): Plugin {
-  const root = resolve(process.env.COURSE_ROOT || "../../PD4_Syllabus/repository");
+  let root = resolve(process.env.COURSE_ROOT || "../../PD4_Syllabus/repository");
+  const recent = [root, ...(process.env.COURSE_RECENT || "").split(";").filter(Boolean).map(r => resolve(r))];
+  const isCourse = (d: string) => existsSync(join(d, "chapters"));
+  const titleOf = (d: string) => { try { return (readFileSync(join(d, "book.yaml"), "utf8").match(/^title:\s*(.+)$/m)?.[1] || "").trim().replace(/^["']|["']$/g, "") || basename(d); } catch { return basename(d); } };
   const clients = new Set<ServerResponse>();
   const send = (event: string, data: any) => { for (const c of clients) c.write(`data: ${JSON.stringify({ event, data })}\n\n`); };
   const jobs = new Map<number, ChildProcess>();
@@ -28,15 +31,25 @@ function devHost(): Plugin {
 
   const api: Record<string, (p: any) => any> = {
     course: () => ({
-      root, title: (readFileSync(join(root, "book.yaml"), "utf8").match(/^title:\s*(.+)$/m)?.[1] || "Course").trim(),
+      root, title: titleOf(root),
       assetBase: "/__course/",
-      chapters: [
-        ...readdirSync(join(root, "chapters")).filter(f => /^\d\d-.*\.md$/.test(f)).sort().map(f => ({ file: "chapters/" + f, name: f })),
-        ...(existsSync(join(root, "frontpage.md")) ? [{ file: "frontpage.md", name: "frontpage.md" }] : []),
-      ],
+      chapters: ([["chapters", "syllabus", "frontpage.md"], ["exercises", "exercises", "exercises/frontpage.md"]] as const).flatMap(([dir, book, front]) => !existsSync(join(root, dir)) ? [] : [
+        ...readdirSync(join(root, dir)).filter(f => /^\d\d-.*\.md$/.test(f)).sort().map(f => ({ file: `${dir}/${f}`, name: f, book })),
+        ...(existsSync(join(root, front)) ? [{ file: front, name: front, book }] : []),
+      ]),
       git: existsSync(join(root, ".git")),
     }),
     openCourse: () => api.course({}),
+    recentCourses: () => recent.map(r => ({ root: r, title: titleOf(r), exists: isCourse(r) })),
+    switchCourse: ({ root: r }) => {
+      if (!isCourse(r)) throw new Error(`${r} is not a course folder (it has no chapters/ folder)`);
+      root = resolve(r);
+      const i = recent.indexOf(root);
+      if (i >= 0) recent.splice(i, 1);
+      recent.unshift(root);
+      return api.course({});
+    },
+    forgetCourse: ({ root: r }) => { const i = recent.indexOf(r); if (i >= 0) recent.splice(i, 1); },
     readFile: ({ file }) => readFileSync(safe(file), "utf8"),
     writeFile: ({ file, text }) => { writeFileSync(safe(file), text.replace(/\r\n/g, "\n"), "utf8"); },
     parse: ({ markdown }) => run("pandoc", ["-f", READER, "-t", "json"], root, markdown),
@@ -58,7 +71,8 @@ function devHost(): Plugin {
     gitPull: () => run("git", ["pull", "--ff-only"], root),
     run: ({ kind }) => {
       const id = ++jobId;
-      const args = kind === "pages" ? ["build.py", "web"] : ["build.py", kind];
+      const ex = kind.startsWith("ex-"), base = ex ? kind.slice(3) : kind;
+      const args = ["build.py", ...(ex ? ["exercises"] : []), base === "pages" ? "web" : base];
       const p = spawn("python", args, { cwd: root, env: { ...process.env, PYTHONUNBUFFERED: "1", PYTHONIOENCODING: "utf-8" } });
       jobs.set(id, p);
       send("job", { id, kind, state: "started" });
@@ -68,7 +82,13 @@ function devHost(): Plugin {
       return id;
     },
     cancel: ({ job }) => { jobs.get(job)?.kill(); },
-    pageMap: () => {
+    pageMap: ({ book }) => {
+      if (book === "exercises") {          // one PDF per exercise, no viewer: build.py writes pages.json
+        const j = join(root, "dist-exercises", "pages.json");
+        if (!existsSync(j)) return null;
+        const pages: Record<string, number> = JSON.parse(readFileSync(j, "utf8")).pages || {};
+        return { stamp: statSync(j).mtime.toISOString(), pages, total: Math.max(0, ...Object.values(pages)) };
+      }
       const f = join(root, "dist", "index.html");
       if (!existsSync(f)) return null;
       return parsePageMap(readFileSync(f, "utf8"), statSync(f).mtime.toISOString());

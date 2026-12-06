@@ -1,4 +1,4 @@
-using System.IO;
+﻿using System.IO;
 using System.Text.RegularExpressions;
 
 namespace CourseEditor;
@@ -11,6 +11,15 @@ public static partial class PageMap
 {
     [GeneratedRegex("data-page-number=\"(\\d+)\"|<h[1-6][^>]*\\sdata-number=\"([^\"]+)\"")]
     private static partial Regex Marker();
+
+    /// <summary>The exercises' page map, written by `build.py exercises`: {"pages": {"3.1": 2, ...}}.</summary>
+    public static object? ReadJson(string file)
+    {
+        if (!File.Exists(file)) return null;
+        var pages = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(file))?["pages"]?.AsObject();
+        var map = pages?.ToDictionary(kv => kv.Key, kv => (int)kv.Value!) ?? new Dictionary<string, int>();
+        return new { stamp = File.GetLastWriteTimeUtc(file).ToString("o"), pages = map, total = map.Count == 0 ? 0 : map.Values.Max() };
+    }
 
     public static object? Read(string file)
     {

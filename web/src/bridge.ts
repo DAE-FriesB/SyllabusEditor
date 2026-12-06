@@ -65,6 +65,9 @@ export async function call<T = any>(method: string, params: any = {}): Promise<T
 export const host = {
   course: () => call<CourseInfo | null>("course"),
   openCourse: () => call<CourseInfo | null>("openCourse"),
+  appVersion: () => call<string>("appVersion"),
+  checkUpdate: () => call<string | null>("checkUpdate"),
+  applyUpdate: () => call<boolean>("applyUpdate"),
   recentCourses: () => call<{ root: string; title: string; exists: boolean }[]>("recentCourses"),
   switchCourse: (root: string) => call<CourseInfo>("switchCourse", { root }),
   forgetCourse: (root: string) => call<void>("forgetCourse", { root }),

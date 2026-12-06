@@ -1,4 +1,5 @@
-# Pushing a version tag builds the installer and publishes it as a GitHub release:
+# Pushing a version tag builds the installer and publishes it as a GitHub release of this (public)
+# repository; the installed app checks these releases for updates (host/CourseEditor/Updater.cs):
 #
 #   git tag v0.2.0
 #   git push origin v0.2.0

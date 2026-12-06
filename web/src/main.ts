@@ -627,6 +627,7 @@ function wireToolbar() {
   menu.querySelectorAll<HTMLButtonElement>("[data-book]").forEach(b => (b.onclick = e => { e.stopPropagation(); buildBook = b.dataset.book as Book; updateBuildMenu(); }));
   menu.querySelectorAll<HTMLButtonElement>("[data-open]").forEach(b => (b.onclick = () => host.openPath(b.dataset.open!).catch(e => toast(String(e.message || e), "error"))));
   $("b-log").onclick = () => { $("log").hidden = false; };
+  $("b-update").onclick = () => installUpdate();
   const cmenu = $("b-course").parentElement!;
   $("b-course").onclick = async e => {
     e.stopPropagation();
@@ -970,6 +971,26 @@ async function renderCourseMenu() {
     if (c && c.root.toLowerCase() !== course.root.toLowerCase()) reopen();
   };
   m.append(open);
+  const ver = document.createElement("div");
+  ver.className = "menu-label version";
+  ver.textContent = "Course Editor " + (await host.appVersion().catch(() => "dev"));
+  m.append(ver);
+}
+
+// ------------------------------------------------------------------ app updates (installed desktop app only)
+async function checkUpdate() {
+  const v = await host.checkUpdate().catch(() => null);
+  if (!v) return;
+  const b = $("b-update");
+  if (!b.hidden) return;
+  b.hidden = false;
+  b.title = `Course Editor ${v} is downloaded: restart to install it`;
+  toast(`Course Editor ${v} is ready`, "ok", { label: "Restart now", run: () => installUpdate() });
+}
+async function installUpdate() {
+  if (!(await readyToLeave())) return;
+  leaving = true;
+  if (!(await host.applyUpdate().catch(() => false))) { leaving = false; toast("Could not install the update; it is installed the next time you start the editor", "error"); }
 }
 
 // ------------------------------------------------------------------ external changes & closing
@@ -1072,6 +1093,7 @@ async function start() {
   setInterval(() => { if (current) localStorage.setItem("lastFile:" + course.root, current.info.file); }, 5000);
   refreshGit();
   setInterval(refreshGit, 60000);
+  if (inDesktop) { setTimeout(checkUpdate, 5000); setInterval(checkUpdate, 4 * 3600 * 1000); }
   const broken = chapters.filter(c => c.error);
   if (broken.length) toast(`${broken.length} file(s) open in source mode only: ${broken.map(b => b.info.name).join(", ")}`, "error");
 }

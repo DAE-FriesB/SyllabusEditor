@@ -77,6 +77,9 @@ public sealed partial class Host : IDisposable
         {
             case "course": return CourseInfo();
             case "openCourse": return OnUi(PickCourse);
+            case "appVersion": return Updater.Version;
+            case "checkUpdate": return await Updater.CheckAsync();
+            case "applyUpdate": return OnUi(() => (object?)Updater.ApplyAndRestart());
             case "recentCourses": return _settings.RecentCourses.Select(r => new { root = r, title = BookTitle(r), exists = IsCourse(r) }).ToList();
             case "switchCourse":
             {

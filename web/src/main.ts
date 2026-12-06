@@ -22,6 +22,11 @@ import { statusPlugin, refreshStatus, pillCtx } from "./editor/statusPills";
 import { loadStatus, setStatus, statusOf, progress, onStatusChange, setTitleLookup, saveStatusNow } from "./status";
 import { openStatusMenu, statusSettings } from "./ui/statusUi";
 import { parse as parseYaml } from "yaml";
+import { linkPlugin, refreshLinks, linkCtx, linkKey } from "./editor/linkLines";
+import { highlightPlugin, loadHighlightConfig } from "./editor/highlight";
+import { loadLinks, saveLinksNow, setLinkLabels, onLinksChange, coverage, gapIndexes } from "./links";
+import { sectionsOf, type Section } from "./suggest";
+import { pickTheory, linkOverview, type LinkEnv } from "./ui/linkUi";
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -117,7 +122,7 @@ function makeState(ch: Chapter, doc: PMNode): EditorState {
   return EditorState.create({
     doc,
     plugins: plugins(() => save(current), [
-      uidPlugin(u => uidTakenElsewhere(ch, u)), statusPlugin(),
+      uidPlugin(u => uidTakenElsewhere(ch, u)), statusPlugin(), linkPlugin(ch.info.book), highlightPlugin(),
       ...(ch.numbered ? [numberingPlugin(h1Before(ch), pagesOf(ch))] : []),
     ]),
   });
@@ -142,15 +147,75 @@ function pickStatus(uid: string, anchor: HTMLElement) {
   }, () => statusSettings(new Set(chapters.flatMap(c => [...uidsOf(c)]))));
 }
 
-/** status.yaml changed: redraw the pills in every open file and the outline */
+/** status.yaml or links.yaml changed: redraw the pills and link lines in every open file, and the outline */
 function statusChanged() {
   for (const ch of chapters) {
     if (!ch.state) continue;
-    if (ch === current && ch.mode === "visual") view.dispatch(refreshStatus(view.state));
-    else ch.state = ch.state.apply(refreshStatus(ch.state));
+    if (ch === current && ch.mode === "visual") view.dispatch(refreshStatus(view.state).setMeta(linkKey, true));
+    else ch.state = ch.state.apply(refreshStatus(ch.state).setMeta(linkKey, true));
   }
   renderOutline();
 }
+
+// ------------------------------------------------------------------ exercises -> theory links (links.yaml)
+/** "3.4 NetworkObject" for the syllabus, "Ex 2.3 Spawning players" for the exercises */
+function headingLabel(uid: string): string | null {
+  const ch = chapterOfUid(uid);
+  const h = ch && chapterHeadings(ch).find(x => x.uid === uid);
+  if (!ch || !h) return null;
+  return (ch.info.book === "exercises" ? "Ex " : "") + (h.number ? h.number + " " : "") + h.text;
+}
+function gotoUid(uid: string) {
+  const ch = chapterOfUid(uid);
+  const h = ch && chapterHeadings(ch).find(x => x.uid === uid);
+  if (ch && h) openChapter(ch, h.pos); else toast("That heading no longer exists", "error");
+}
+const sectionCache = new WeakMap<PMNode, Section[]>();
+function sectionsOfChapter(ch: Chapter): Section[] {
+  if (!ch.state) return [];
+  let s = sectionCache.get(ch.state.doc);
+  if (!s) { s = sectionsOf(ch.state.doc); sectionCache.set(ch.state.doc, s); }
+  return s;
+}
+const isBookChapter = (ch: Chapter, book: Book) => ch.info.book === book && ch.numbered && !!ch.state;
+/** headings of an exercise file with their coverage by theory links */
+function exerciseCoverage(ch: Chapter) {
+  const hs = chapterHeadings(ch);
+  const cov = coverage(hs);
+  return { hs, cov, gaps: gapIndexes(hs, cov) };
+}
+const linkEnv: LinkEnv = {
+  theory: () => chapters.filter(c => isBookChapter(c, "syllabus")).flatMap(c => {
+    const h1 = chapterHeadings(c).find(h => h.level === 1);
+    const chapter = h1 ? `${h1.number ?? ""} ${h1.text}`.trim() : c.info.name;
+    return sectionsOfChapter(c).map(sec => ({ sec, label: headingLabel(sec.uid) || sec.title, chapter }));
+  }),
+  exerciseSection: uid => {
+    const ch = chapterOfUid(uid);
+    if (!ch) return null;
+    const secs = sectionsOfChapter(ch);
+    const i = secs.findIndex(s => s.uid === uid);
+    if (i < 0) return null;
+    const q: Section = { ...secs[i], terms: new Map(secs[i].terms) };
+    for (let j = i + 1; j < secs.length && secs[j].level > secs[i].level; j++)
+      for (const [t, w] of secs[j].terms) q.terms.set(t, (q.terms.get(t) || 0) + w * 0.5);
+    return q;
+  },
+  label: headingLabel,
+  goto: gotoUid,
+  gaps: () => chapters.filter(c => isBookChapter(c, "exercises")).map(c => {
+    const { hs, cov, gaps } = exerciseCoverage(c);
+    const counted = hs.map((h, i) => i).filter(i => hs[i].uid && cov[i] !== "ignored");
+    const h1 = hs.find(h => h.level === 1);
+    return {
+      title: h1 ? `Ex ${h1.number ?? ""} ${h1.text}` : c.info.name,
+      total: counted.length,
+      covered: counted.filter(i => cov[i] !== "gap").length,
+      items: gaps.filter(i => hs[i].uid).map(i => ({ uid: hs[i].uid, label: headingLabel(hs[i].uid) || hs[i].text })),
+    };
+  }),
+  liveUids: () => new Set(chapters.flatMap(c => [...uidsOf(c)])),
+};
 
 /** save a file whose only change is new uids: edit just its heading lines when that gives the same document */
 async function saveWithUids(ch: Chapter): Promise<boolean> {
@@ -259,6 +324,7 @@ async function openChapter(ch: Chapter, focusPos?: number) {
   if (ch.mode === "visual" && ch.state) {
     // section numbers depend on the chapters before this one: refresh on every switch
     if (ch.numbered) ch.state = ch.state.apply(setNumbering(ch.state, { h1Before: h1Before(ch), pages: pagesOf(ch) }));
+    ch.state = ch.state.apply(refreshLinks(ch.state));       // labels of headings in other files may have changed
     view.updateState(ch.state);
     requestAnimationFrame(() => {
       if (focusPos !== undefined) revealPos(focusPos);
@@ -431,6 +497,10 @@ function renderOutline() {
     tog.onclick = e => { e.stopPropagation(); expanded.has(ch.info.file) ? expanded.delete(ch.info.file) : expanded.add(ch.info.file); renderOutline(); };
     row.append(tog, statusDot(h1?.uid), span("num", h1?.number ?? ""), span("ttl", h1?.text || ch.info.name));
     if (ch.error) row.append(span("err-dot", "!"));
+    if (ch.info.book === "exercises" && ch.numbered && ch.state) {
+      const g = exerciseCoverage(ch).gaps.length;
+      if (g) { const b = span("gaps", String(g)); b.title = `${g} part${g > 1 ? "s" : ""} without linked theory`; row.append(b); }
+    }
     const cp = progress(hs.map(h => h.uid).filter(Boolean));
     if (cp.total) {
       const p = span("prog" + (cp.done === cp.total ? " complete" : ""), `${cp.done}/${cp.total}`);
@@ -615,6 +685,7 @@ function wireToolbar() {
   };
   $("b-mode").onclick = () => toggleMode();
   $("b-pages").onclick = () => togglePages();
+  $("b-links").onclick = () => linkOverview(linkEnv);
   $("b-status").onclick = () => statusSettings(new Set(chapters.flatMap(c => [...uidsOf(c)])));
   $("b-commit").onclick = () => commitDialog(false);
   $("b-publish").onclick = () => publish();
@@ -919,6 +990,7 @@ async function readyToLeave(): Promise<boolean> {
     if (c === "save") await saveAll(true);
   }
   await saveStatusNow().catch(() => {});
+  await saveLinksNow().catch(() => {});
   if (current) localStorage.setItem("lastFile:" + course.root, current.info.file);
   return true;
 }
@@ -1042,6 +1114,7 @@ function wireHostEvents() {
   });
   on("closing", async () => {
     await saveStatusNow().catch(() => {});
+    await saveLinksNow().catch(() => {});
     const dirty = chapters.filter(isDirty);
     if (!dirty.length) return host.confirmClose(true);
     const c = await confirmBox("Unsaved changes", `${dirty.map(d => d.info.name).join(", ")} ha${dirty.length > 1 ? "ve" : "s"} unsaved changes.`, [
@@ -1072,9 +1145,16 @@ async function start() {
   ctx.render = md => host.render(md);
   await loadBookStyles(course.assetBase);
   await loadBookConfig();
+  await loadHighlightConfig().catch(e => toast(String(e.message || e), "error"));
   await loadStatus().catch(e => toast(String(e.message || e), "error"));
   pillCtx.open = pickStatus;
   onStatusChange(statusChanged);
+  await loadLinks().catch(e => toast(String(e.message || e), "error"));
+  onLinksChange(statusChanged);
+  setLinkLabels(uid => headingLabel(uid) || "");
+  linkCtx.label = headingLabel;
+  linkCtx.goto = gotoUid;
+  linkCtx.edit = uid => pickTheory(linkEnv, uid);
   setTitleLookup(uid => {
     const ch = chapterOfUid(uid);
     const h = ch && chapterHeadings(ch).find(x => x.uid === uid);
@@ -1085,6 +1165,8 @@ async function start() {
   chapters.push(...loaded);
   // states were created before all chapters were known: recompute numbering offsets
   for (const ch of chapters) if (ch.state && ch.numbered) ch.state = ch.state.apply(setNumbering(ch.state, { h1Before: h1Before(ch) }));
+  // link lines name headings in other files: draw them again now that every file is loaded
+  for (const ch of chapters) if (ch.state) ch.state = ch.state.apply(refreshLinks(ch.state));
   await refreshPageMap();
   updatePagesStatus();
   const last = localStorage.getItem("lastFile:" + course.root);

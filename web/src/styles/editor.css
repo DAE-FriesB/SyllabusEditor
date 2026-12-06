@@ -86,3 +86,20 @@
 #editor .status-pill.role-ignore { opacity: 0; }
 #editor h1:hover > .status-pill.role-ignore, #editor h2:hover > .status-pill.role-ignore, #editor h3:hover > .status-pill.role-ignore,
 #editor h4:hover > .status-pill.role-ignore, #editor h5:hover > .status-pill.role-ignore, #editor h6:hover > .status-pill.role-ignore { opacity: .75; }
+
+/* exercise <-> theory links: a line under the heading (editor only) */
+#editor .link-line {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; margin: -2pt 0 6pt; user-select: none;
+  font: 400 8pt/1.3 "Segoe UI", sans-serif; letter-spacing: 0; text-transform: none; font-style: normal; color: #6b7480;
+}
+#editor .link-line .lk-label { color: #8a929c; margin-right: 2px; }
+#editor .link-line button { font: inherit; cursor: pointer; border-radius: 999px; padding: 1px 8px; }
+#editor .link-line .lk-chip { border: 1px solid #c9dfe2; background: #eef7f8; color: #24646c; }
+#editor .link-line.th .lk-chip { border-color: #f3d2bd; background: #fdf1ea; color: #a24812; }
+#editor .link-line .lk-chip:hover { filter: brightness(.95); }
+#editor .link-line .lk-edit { border: 1px dashed #c3c9d0; background: none; color: #6b7480; }
+#editor .link-line .lk-edit:hover { border-style: solid; color: #24646c; border-color: #4ca5b0; }
+#editor .link-line.gap .lk-label { color: #c9473e; }
+#editor .link-line.gap .lk-edit { border-color: #eaa29c; color: #c9473e; }
+#editor .link-line.quiet { opacity: 0; transition: opacity .12s; height: 0; margin: 0; overflow: visible; position: relative; top: -2pt; }
+#editor :is(h1, h2, h3, h4, h5, h6):hover + .link-line.quiet, #editor .link-line.quiet:hover { opacity: 1; }

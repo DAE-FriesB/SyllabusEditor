@@ -231,3 +231,42 @@ input[type=checkbox] { accent-color: var(--teal); }
 #toolbar #b-update { height: 32px; padding: 0 12px 0 9px; gap: 6px; border-radius: 8px; border: 1px solid rgba(243,202,129,.5); background: rgba(243,202,129,.14); color: var(--sand); margin-right: 8px; font-weight: 600; }
 #toolbar #b-update:hover { background: rgba(243,202,129,.24); }
 #m-course .menu-label.version { text-transform: none; letter-spacing: 0; font-weight: 400; padding-top: 2px; }
+
+/* ---------- exercises <-> theory ---------- */
+.gaps { flex: none; font-size: 10px; font-weight: 600; color: #fff; background: var(--coral); border-radius: 999px; padding: 0 6px; line-height: 16px; align-self: center; }
+.link-picker, .link-overview { width: 720px; max-width: 84vw; display: flex; flex-direction: column; gap: 8px; }
+.link-overview { max-height: 70vh; overflow: auto; padding-right: 4px; }
+.lp-linked { display: flex; flex-wrap: wrap; gap: 6px; min-height: 28px; align-items: center; }
+.lp-chip { display: inline-flex; align-items: center; gap: 4px; background: rgba(76,165,176,.18); color: var(--text); border: 1px solid rgba(76,165,176,.45); border-radius: 999px; padding: 2px 4px 2px 10px; font-size: 12.5px; }
+.modal .lp-chip button { padding: 0; border: 0; background: none; color: var(--muted); cursor: pointer; border-radius: 50%; width: 18px; height: 18px; }
+.modal .lp-chip button:hover { background: var(--bg3); color: var(--text); }
+.lp-empty { color: var(--muted); font-size: 12.5px; padding: 4px 2px; }
+.lp-none { color: var(--text2); font-size: 12.5px; display: flex; gap: 6px; align-items: center; }
+.lp-title { font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); margin: 6px 0 2px; }
+.lp-sugs, .lp-results { display: flex; flex-direction: column; gap: 1px; }
+.lp-results { max-height: 260px; overflow: auto; }
+.lp-row { display: flex; align-items: center; gap: 8px; padding: 5px 8px; border-radius: 7px; cursor: pointer; font-size: 13px; color: var(--text2); }
+.lp-row:hover { background: var(--bg3); color: var(--text); }
+.lp-row.on { color: var(--text); background: rgba(76,165,176,.12); }
+.lp-check { width: 14px; color: var(--teal); flex: none; font-weight: 700; }
+.lp-lab { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lp-ch { color: var(--muted); font-size: 11.5px; flex: 0 1 200px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: right; }
+.lp-why { color: var(--muted); font-size: 11px; font-style: italic; flex: 0 1 170px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lp-score { width: 40px; height: 5px; border-radius: 3px; flex: none; background: linear-gradient(90deg, var(--teal) var(--s), var(--bg3) var(--s)); }
+.modal .lp-no { border: 0; background: none; color: var(--muted); cursor: pointer; border-radius: 5px; padding: 1px 6px; }
+.modal .lp-no:hover { background: var(--bg2); color: var(--coral); }
+.lp-search { background: var(--bg0); color: var(--text); border: 1px solid var(--line-strong); border-radius: 7px; padding: 7px 9px; font: 13px "Segoe UI", sans-serif; margin-top: 4px; }
+.lo-file { border-top: 1px solid var(--line); padding-top: 8px; display: flex; flex-direction: column; gap: 3px; }
+.lo-head { display: flex; align-items: baseline; gap: 10px; color: var(--text); font-size: 13.5px; }
+.lo-count { margin-left: auto; font-size: 11.5px; color: var(--teal); }
+.lo-count.gap { color: #ff9a92; }
+.lo-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 2px 0 2px 12px; }
+.link-overview button { border: 1px solid var(--line-strong); background: var(--bg2); color: var(--text2); border-radius: 999px; padding: 2px 9px; cursor: pointer; font: 12px "Segoe UI", sans-serif; }
+.link-overview button:hover { border-color: var(--teal); color: var(--text); }
+.link-overview .lo-lab { border: 0; background: none; color: var(--text); padding: 2px 4px; border-radius: 5px; font-size: 13px; margin-right: 4px; }
+.link-overview .lo-lab:hover { background: var(--bg3); }
+.link-overview .lo-sug { border-style: dashed; }
+.link-overview .lo-clean { align-self: flex-start; margin-top: 6px; border-radius: 6px; }
+.modal:has(.link-picker, .link-overview, .status-settings) { width: auto; max-width: 92vw; }
+.link-picker .hint { margin: 0; }
+.link-overview .lo-none { color: var(--muted); }

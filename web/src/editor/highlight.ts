@@ -8,7 +8,7 @@ import { Plugin, PluginKey } from "prosemirror-state";
 import { Decoration, DecorationSet, type EditorView } from "prosemirror-view";
 import type { Node as PMNode } from "prosemirror-model";
 import { ctx } from "./nodeviews";
-import { isCSharp, csMemberNames, csTypeRanges, csConfigFrom, emptyCsConfig, type CsConfig } from "./csTypes";
+import { isCSharp, csIsCall, csMemberNames, csTypeRanges, csConfigFrom, emptyCsConfig, type CsConfig } from "./csTypes";
 import { parse as parseYaml } from "yaml";
 import { host } from "../bridge";
 
@@ -42,13 +42,17 @@ function build(doc: PMNode, old: DecorationSet): DecorationSet {
   const decos: Decoration[] = [];
   const all = blocks(doc);
   // like the book: a name declared as a field/property anywhere in the file's C# is a member (Model.Id)
-  const cs = all.filter(b => isCSharp(b.node.attrs.lang));
-  const members = cs.length ? csMemberNames(cs.map(b => b.node.textContent).join("\n")) : new Set<string>();
+  const csBlocks = all.filter(b => isCSharp(b.node.attrs.lang));
+  const members = csBlocks.length ? csMemberNames(csBlocks.map(b => b.node.textContent).join("\n")) : new Set<string>();
   for (const { pos, node } of all) {
     const toks = cache.get(keyOf(node));
     if (!toks) { decos.push(...old.find(pos + 1, pos + node.nodeSize - 1)); continue; }   // keep the old colours until the new ones arrive
-    for (const [a, b, cls] of toks) decos.push(Decoration.inline(pos + 1 + a, pos + 1 + b, { class: cls }));
-    if (isCSharp(node.attrs.lang) && toks.length) {                    // not when pandoc did not colour it
+    const cs = isCSharp(node.attrs.lang), text = node.textContent;
+    for (const [a, b, cls] of toks) {
+      if (cs && cls === "fu" && !csIsCall(text, b)) continue;            // a property, not a method (as in build.py)
+      decos.push(Decoration.inline(pos + 1 + a, pos + 1 + b, { class: cls }));
+    }
+    if (cs && toks.length) {                                           // not when pandoc did not colour it
       const free = (a: number, b: number) => !toks.some(([x, y]) => x < b && a < y);
       for (const [a, b] of csTypeRanges(node.textContent, free, members, csConfig)) decos.push(Decoration.inline(pos + 1 + a, pos + 1 + b, { class: "dt" }));
     }

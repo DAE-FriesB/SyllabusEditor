@@ -48,6 +48,14 @@ function skipGeneric(s: string): string | null {
   return null;
 }
 
+/** the name ending at b is called: Foo(...) or Foo<T>(...). Pandoc marks every name after a dot as a
+ *  function (fu), also properties (NetworkManager.Singleton, transform.position), which stay plain */
+export function csIsCall(text: string, b: number): boolean {
+  let after: string | null = text.slice(b).replace(/^[ \t]+/, "");
+  if (after.startsWith("<")) after = (skipGeneric(after) ?? "").replace(/^[ \t]+/, "");
+  return after.startsWith("(");
+}
+
 /** PascalCase names declared or assigned as a field or property in this code (all C# code of a file) */
 export function csMemberNames(text: string): Set<string> {
   const names = new Set<string>();

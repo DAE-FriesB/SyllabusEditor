@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Course Editor</title>
+<link rel="icon" href="./app-icon.svg">
+</head>
+<body>
+<div id="app">
+  <header id="toolbar">
+    <div class="brand">
+      <img src="./app-icon.svg" alt="">
+      <span class="brand-name">Course Editor</span>
+      <span id="course-title" class="brand-course"></span>
+    </div>
+    <div class="tb-group">
+      <button id="b-save" data-icon="save" class="icon" title="Save (Ctrl+S) · Save all (Ctrl+Shift+S)"></button>
+      <button id="b-undo" data-icon="undo" class="icon" title="Undo (Ctrl+Z)"></button>
+      <button id="b-redo" data-icon="redo" class="icon" title="Redo (Ctrl+Y)"></button>
+    </div>
+    <div class="tb-group fmt">
+      <select id="b-block" title="Paragraph style (Ctrl+Alt+0..4)">
+        <option value="p">Text</option>
+        <option value="h1">Chapter (H1)</option>
+        <option value="h2">Section (H2)</option>
+        <option value="h3">Subsection (H3)</option>
+        <option value="h4">Heading 4</option>
+        <option value="code">Code block</option>
+      </select>
+      <button id="b-strong" data-icon="bold" class="icon" title="Bold (Ctrl+B)"></button>
+      <button id="b-em" data-icon="italic" class="icon" title="Italic (Ctrl+I)"></button>
+      <button id="b-code" data-icon="code" class="icon" title="Inline code (Ctrl+E)"></button>
+      <button id="b-link" data-icon="link" class="icon" title="Link (Ctrl+K)"></button>
+      <button id="b-clear" data-icon="clear" class="icon" title="Clear formatting"></button>
+    </div>
+    <div class="tb-group fmt">
+      <button id="b-ul" data-icon="ul" class="icon" title="Bullet list"></button>
+      <button id="b-ol" data-icon="ol" class="icon" title="Numbered list"></button>
+      <button id="b-outdent" data-icon="outdent" class="icon" title="Outdent (Shift+Tab)"></button>
+      <button id="b-indent" data-icon="indent" class="icon" title="Indent (Tab)"></button>
+    </div>
+    <div class="tb-group fmt">
+      <button id="b-note" data-icon="note" class="icon" title="Note box (toggle)"></button>
+      <button id="b-callout" data-icon="callout" class="icon" title="Callout box (toggle)"></button>
+      <button id="b-caption" data-icon="caption" class="icon" title="Caption (toggle)"></button>
+    </div>
+    <div class="tb-group fmt">
+      <button id="b-image" data-icon="image" class="icon" title="Insert image (or paste / drop one)"></button>
+      <button id="b-diagram" data-icon="diagram" class="icon" title="Insert interactive diagram"></button>
+      <button id="b-table" data-icon="table" class="icon" title="Insert table"></button>
+      <button id="b-hr" data-icon="hr" class="icon" title="Horizontal rule"></button>
+    </div>
+    <div class="tb-spacer"></div>
+    <div class="tb-group">
+      <button id="b-mode" data-icon="source" class="icon" title="Markdown source (Ctrl+/)"></button>
+      <button id="b-pages" data-icon="pages" class="icon" title="Show the paginated book (last build)"></button>
+      <div class="menu">
+        <button id="b-build" data-icon="build" data-chevron class="icon" title="Build"></button>
+        <div class="menu-items" id="m-build">
+          <button data-job="all">PDF + website <span>python build.py all</span></button>
+          <button data-job="pdf">PDF only <span>python build.py pdf</span></button>
+          <button data-job="web">Website only <span>python build.py web</span></button>
+          <button data-job="draft">Quick draft <span>python build.py draft</span></button>
+          <button data-job="check">Check content <span>python build.py check</span></button>
+          <hr>
+          <button data-open="dist/Platform_Development_4.pdf">Open last PDF</button>
+          <button id="b-log">Show build log</button>
+        </div>
+      </div>
+    </div>
+    <div class="tb-group git">
+      <span id="g-branch" class="chip" title="Git branch"></span>
+      <button id="b-commit" data-icon="commit" title="Commit changes">Commit<span class="badge" hidden></span></button>
+      <button id="b-publish" data-icon="publish" class="primary" title="Push to GitHub: GitHub Actions builds and deploys the site">Publish<span class="badge" hidden></span></button>
+    </div>
+  </header>
+
+  <aside id="sidebar">
+    <div class="search-box"><span data-icon="search"></span><input id="search" type="search" placeholder="Search all chapters  (Ctrl+Shift+F)" spellcheck="false"></div>
+    <div class="side-title">Chapters</div>
+    <div id="outline"></div>
+  </aside>
+
+  <main id="center">
+    <div id="banner" hidden></div>
+    <div id="scroller">
+      <div id="sheet"><div id="editor"></div></div>
+    </div>
+    <textarea id="source" spellcheck="false" hidden></textarea>
+    <iframe id="pages" hidden title="Paginated book"></iframe>
+  </main>
+
+  <section id="log" hidden>
+    <div class="log-head"><span id="log-title">Build log</span><span class="tb-spacer"></span>
+      <button id="log-cancel" hidden>Cancel</button><button id="log-close" data-icon="close" class="icon" title="Close"></button></div>
+    <pre id="log-text"></pre>
+  </section>
+
+  <footer id="status">
+    <span id="s-file"></span>
+    <span id="s-pos"></span>
+    <span class="tb-spacer"></span>
+    <span id="s-job"></span>
+    <label id="s-auto" class="switch" title="Re-run pagination in the background after saving, so page numbers stay current"><input type="checkbox" id="auto-pages"><i></i> auto page numbers</label>
+    <span id="s-pages"></span>
+  </footer>
+</div>
+<script type="module" src="./src/main.ts"></script>
+</body>
+</html>

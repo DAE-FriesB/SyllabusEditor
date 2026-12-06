@@ -1,0 +1,7 @@
+node_modules/
+web/dist/
+bin/
+obj/
+publish/
+*.user
+.vs/

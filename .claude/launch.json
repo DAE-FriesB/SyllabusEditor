@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "editor-dev",
+      "runtimeExecutable": "cmd",
+      "runtimeArgs": ["/c", "cd web && set COURSE_ROOT=C:/Users/FRIES~1.BOU/AppData/Local/Temp/claude/s/990442014891/scratchpad/course&& npx vite"],
+      "port": 5178
+    }
+  ]
+}

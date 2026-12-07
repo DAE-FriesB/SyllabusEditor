@@ -45,7 +45,7 @@ function devHost(): Plugin {
       root, title: titleOf(root),
       assetBase: "/__course/",
       chapters: ([["chapters", "syllabus", "frontpage.md"], ["exercises", "exercises", "exercises/frontpage.md"]] as const).flatMap(([dir, book, front]) => !existsSync(join(root, dir)) ? [] : [
-        ...readdirSync(join(root, dir)).filter(f => /^\d\d-.*\.md$/.test(f)).sort().map(f => ({ file: `${dir}/${f}`, name: f, book })),
+        ...readdirSync(join(root, dir)).filter(f => f.endsWith(".md") && f !== "frontpage.md").sort().map(f => ({ file: `${dir}/${f}`, name: f, book })),
         ...(existsSync(join(root, front)) ? [{ file: front, name: front, book }] : []),
       ]),
       git: existsSync(join(root, ".git")),

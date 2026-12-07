@@ -229,14 +229,15 @@ public sealed partial class Host : IDisposable
     {
         if (CourseRoot == null) return null;
         var title = BookTitle(Root);
-        // the syllabus (chapters/ + frontpage.md), then the exercises (exercises/ + exercises/frontpage.md), each in book order
+        // the syllabus (chapters/ + frontpage.md), then the exercises (exercises/ + exercises/frontpage.md): every
+        // Markdown file, by name; the editor puts them in book order (book.yaml `chapters:`, main.ts orderChapters)
         var chapters = new List<object>();
         foreach (var (dir, book) in new[] { ("chapters", "syllabus"), ("exercises", "exercises") })
         {
             var full = Path.Combine(Root, dir);
             if (!Directory.Exists(full)) continue;
             chapters.AddRange(Directory.GetFiles(full, "*.md").Select(Path.GetFileName)
-                .Where(f => Regex.IsMatch(f!, @"^\d\d-.*\.md$")).OrderBy(f => f, StringComparer.Ordinal)
+                .Where(f => !string.Equals(f, "frontpage.md", StringComparison.OrdinalIgnoreCase)).OrderBy(f => f, StringComparer.Ordinal)
                 .Select(f => new { file = dir + "/" + f, name = f!, book }));
             var front = book == "syllabus" ? "frontpage.md" : dir + "/frontpage.md";
             if (File.Exists(Path.Combine(Root, front))) chapters.Add(new { file = front, name = front, book });

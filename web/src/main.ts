@@ -70,11 +70,15 @@ const pageBreaks: Record<Book, PageBreak[]> = { syllabus: [], exercises: [] };
 const BREAK_STYLES: BreakStyle[] = ["none", "line", "full"];
 let breakStyle: BreakStyle = BREAK_STYLES.find(s => s === localStorage.getItem("pageBreaks")) || "none";
 /** per book, from its book.yaml (build.py reads the same keys): number of the first chapter, name of the PDF */
-const bookCfg: Record<Book, { first: number; pdf: string }> = { syllabus: { first: 1, pdf: "book.pdf" }, exercises: { first: 1, pdf: "" } };
+const bookCfg: Record<Book, { first: number; pdf: string; order: string[] | null }> = {
+  syllabus: { first: 1, pdf: "book.pdf", order: null }, exercises: { first: 1, pdf: "", order: null },
+};
+const BOOK_YAML: Record<Book, string> = { syllabus: "book.yaml", exercises: "exercises/book.yaml" };
 async function loadBookConfig() {
-  for (const [book, file] of [["syllabus", "book.yaml"], ["exercises", "exercises/book.yaml"]] as const) {
+  for (const [book, file] of Object.entries(BOOK_YAML) as [Book, string][]) {
     let y: any = {};
     try { y = parseYaml(await host.readFile(file)) || {}; } catch { /* no book.yaml: defaults */ }
+    bookCfg[book].order = Array.isArray(y.chapters) ? y.chapters.map(String) : null;
     const first = parseInt(y.first_chapter, 10);
     bookCfg[book].first = Number.isFinite(first) ? first : 1;
     const title = String(y.title || course.title || "book");
@@ -99,7 +103,7 @@ const expanded = new Set<string>();
 async function loadChapter(info: ChapterInfo, existing?: Chapter): Promise<Chapter> {
   const ch: Chapter = existing || {
     info, savedText: "", savedDoc: null, state: null, mode: "visual", sourceText: "", error: "", dirty: false,
-    numbered: /^(chapters|exercises)\/\d\d-/.test(info.file), scrollTop: 0, externalChange: false,
+    numbered: !info.excluded && !isFrontPage(info), scrollTop: 0, externalChange: false,
   };
   const text = (await host.readFile(info.file)).replace(/\r\n?/g, "\n");
   ch.savedText = text;
@@ -482,9 +486,12 @@ function renderOutline() {
   const scroll = box.scrollTop;
   box.innerHTML = "";
   const curHeading = current?.state ? currentHeading() : null;
-  let book: Book | null = null;
+  let book: Book | null = null, exclShown = false;
+  const endBook = () => { if (book && !exclShown) box.appendChild(excludedTitle(book, true)); };   // drop target while dragging
   for (const ch of chapters) {
     if (ch.info.book !== book) {
+      endBook();
+      exclShown = false;
       book = ch.info.book;
       const t = document.createElement("div");
       t.className = "side-title";
@@ -500,11 +507,12 @@ function renderOutline() {
       }
       box.appendChild(t);
     }
+    if (ch.info.excluded && !exclShown) { box.appendChild(excludedTitle(book!, false)); exclShown = true; }
     const pageMap = pagesOf(ch);
     const hs = chapterHeadings(ch);
     const h1 = hs.find(h => h.level === 1);
     const wrap = document.createElement("div");
-    wrap.className = "ch" + (ch === current ? " active" : "") + (expanded.has(ch.info.file) ? " open" : "");
+    wrap.className = "ch" + (ch === current ? " active" : "") + (expanded.has(ch.info.file) ? " open" : "") + (ch.info.excluded ? " excluded" : "");
     const row = document.createElement("div");
     row.className = "ch-row";
     const tog = span("ch-toggle", hs.length > 1 ? (expanded.has(ch.info.file) ? "▾" : "▸") : "");
@@ -525,6 +533,7 @@ function renderOutline() {
     if (h1?.number && pageMap[h1.number] !== undefined) row.append(span("pg", String(pageMap[h1.number])));
     row.title = ch.info.file;
     row.onclick = () => openChapter(ch, ch === current ? 0 : undefined);
+    if (!isFrontPage(ch.info)) dragToReorder(row, ch);
     wrap.appendChild(row);
     const list = document.createElement("div");
     list.className = "hds";
@@ -541,7 +550,115 @@ function renderOutline() {
     wrap.appendChild(list);
     box.appendChild(wrap);
   }
+  endBook();
   box.scrollTop = scroll;
+}
+
+// ------------------------------------------------------------------ order of the chapters
+// The chapters of a book and their order: `chapters:` in its book.yaml (build.py chapter_files reads the same list).
+// Files in the folder that it doesn't list are not in the book: the outline shows them under "Not in the book".
+// Without the list: every NN-name.md file, in file-name order. Dragging a chapter in the outline writes the list.
+const isFrontPage = (info: ChapterInfo) => /(^|\/)frontpage\.md$/.test(info.file);
+
+/** the host's files (by name) in book order, the ones not in the book marked excluded, after them */
+function orderChapters(infos: ChapterInfo[]): ChapterInfo[] {
+  const out: ChapterInfo[] = [];
+  for (const book of BOOKS) {
+    const files = infos.filter(i => i.book === book && !isFrontPage(i));
+    const order = bookCfg[book].order;
+    const inBook = order
+      ? order.map(n => files.find(f => f.name === n)).filter((f): f is ChapterInfo => !!f)
+      : files.filter(f => /^\d\d-/.test(f.name));
+    if (order) for (const n of order) if (!files.some(f => f.name === n)) toast(`${BOOK_YAML[book]} lists ${n}, which doesn't exist`, "error");
+    out.push(...inBook, ...infos.filter(i => i.book === book && isFrontPage(i)),
+      ...files.filter(f => !inBook.includes(f)).map(f => ({ ...f, excluded: true })));
+  }
+  return out;
+}
+
+/** text of a book.yaml with its `key:` list replaced by items (or added at the end) */
+function setYamlList(text: string, key: string, items: string[], comment: string): string {
+  const block = `${key}:\n` + items.map(i => `  - ${i}\n`).join("");
+  // the key, then its items, indented lines and indented comments (a comment at the margin belongs to the next key)
+  const re = new RegExp(`^${key}:[^\n]*\n(?:(?:[ \t]*-[^\n]*|[ \t]+[^\n]*)(?:\n|$))*`, "m");
+  if (re.test(text)) return text.replace(re, block);
+  return text.replace(/\n*$/, "\n") + `${comment}\n${block}`;
+}
+
+let dragged: Chapter | null = null;
+
+/** drag a chapter row onto another one (before or after it), or onto "Not in the book" */
+function dragToReorder(row: HTMLElement, ch: Chapter) {
+  row.draggable = true;
+  const clear = () => row.classList.remove("drop-before", "drop-after");
+  row.addEventListener("dragstart", e => {
+    dragged = ch;
+    e.dataTransfer!.effectAllowed = "move";
+    e.dataTransfer!.setData("text/plain", ch.info.file);
+    row.classList.add("dragging");
+    $("outline").classList.add("dragging-ch");
+  });
+  row.addEventListener("dragend", () => { dragged = null; row.classList.remove("dragging"); $("outline").classList.remove("dragging-ch"); });
+  row.addEventListener("dragover", e => {
+    if (!dragged || dragged === ch || dragged.info.book !== ch.info.book) return;
+    e.preventDefault();
+    e.dataTransfer!.dropEffect = "move";
+    const r = row.getBoundingClientRect(), after = e.clientY > r.top + r.height / 2;
+    row.classList.toggle("drop-before", !after);
+    row.classList.toggle("drop-after", after);
+  });
+  row.addEventListener("dragleave", clear);
+  row.addEventListener("drop", e => {
+    e.preventDefault();
+    const after = row.classList.contains("drop-after");
+    clear();
+    if (dragged && dragged !== ch) void moveChapter(dragged, ch.info.excluded ? null : ch, after);
+  });
+}
+
+/** "Not in the book" heading of a book: also where a chapter is dropped to leave it out */
+function excludedTitle(book: Book, empty: boolean): HTMLElement {
+  const t = document.createElement("div");
+  t.className = "excl-title" + (empty ? " empty" : "");
+  t.textContent = empty ? "Drop here to leave a chapter out of the book" : "Not in the book";
+  t.title = `Files in ${book === "syllabus" ? "chapters/" : "exercises/"} that ${BOOK_YAML[book]} doesn't list: kept, but not built. Drag one up to put it back.`;
+  t.addEventListener("dragover", e => {
+    if (!dragged || dragged.info.book !== book || dragged.info.excluded) return;
+    e.preventDefault(); t.classList.add("drop-on");
+  });
+  t.addEventListener("dragleave", () => t.classList.remove("drop-on"));
+  t.addEventListener("drop", e => { e.preventDefault(); t.classList.remove("drop-on"); if (dragged) void moveChapter(dragged, null, false); });
+  return t;
+}
+
+/** put ch before/after target in its book, or (target null) out of the book: writes book.yaml and starts again */
+async function moveChapter(ch: Chapter, target: Chapter | null, after: boolean) {
+  const book = ch.info.book;
+  const inBook = chapters.filter(c => c.info.book === book && !isFrontPage(c.info) && !c.info.excluded);
+  const order = inBook.filter(c => c !== ch);
+  if (target) order.splice(order.indexOf(target) + (after ? 1 : 0), 0, ch);
+  if (order.length === inBook.length && order.every((c, i) => c === inBook[i])) return;
+  if (!order.length) { toast("A book needs at least one chapter", "error"); return; }
+  const title = (c: Chapter) => chapterHeadings(c).find(h => h.level === 1)?.text || c.info.name;
+  const what = !target ? `Leave “${title(ch)}” out of the book? The file stays; you can drag it back.`
+    : ch.info.excluded ? `Put “${title(ch)}” back in the book, ${after ? "after" : "before"} “${title(target)}”?`
+    : `Move “${title(ch)}” ${after ? "after" : "before"} “${title(target)}”?`;
+  const ok = await confirmBox(target ? "Move chapter" : "Leave out chapter",
+    `${what}\n\nThe order is kept in ${BOOK_YAML[book]} (chapters:); no files are renamed. Section numbers follow the new order; ` +
+    `links and review statuses stay (they use the heading ids). Page numbers need a new build.`,
+    [{ label: "Cancel", value: "" }, { label: target ? "Move" : "Leave out", value: "ok", primary: true }]);
+  if (ok !== "ok") return;
+  if (!(await readyToLeave())) return;                              // the editor starts again with the new order
+  try {
+    const file = BOOK_YAML[book];
+    const text = (await host.readFile(file)).replace(/\r\n?/g, "\n");
+    await host.writeFile(file, setYamlList(text, "chapters", order.map(c => c.info.name),
+      "# The chapters of the book, in order (the course editor writes this list when you drag a chapter in its outline).\n" +
+      "# Files in the folder that are not listed are not in the book."));
+  } catch (e: any) { toast("Could not save the order: " + (e.message || e), "error"); return; }
+  // the last build's pages belong to the old order: don't use them until the next build (refreshPageMap)
+  localStorage.setItem(`reordered:${course.root}:${book}`, pageMaps[book].stamp);
+  reopen();
 }
 
 function renderSearch(q: string) {
@@ -802,10 +919,17 @@ function togglePages() {
 async function refreshPageMap(books: Book[] = BOOKS) {
   for (const book of books) {
     const pm = await host.pageMap(book).catch(() => null);
-    pageMaps[book].pages = pm?.pages || {};
+    // chapters reordered since this build (moveChapter): its pages are of the old order, so show none
+    const key = `reordered:${course.root}:${book}`, stale = !!pm && localStorage.getItem(key) === pm.stamp;
+    if (!stale) localStorage.removeItem(key);
+    pageMaps[book].pages = stale ? {} : pm?.pages || {};
     pageMaps[book].stamp = pm?.stamp || "";
-    pageMaps[book].total = pm?.total || 0;
-    pageBreaks[book] = (await host.pageBreaks(book).catch(() => null)) || [];
+    pageMaps[book].total = stale ? 0 : pm?.total || 0;
+    pageBreaks[book] = stale ? [] : (await host.pageBreaks(book).catch(() => null)) || [];
+    if (stale) {
+      pageMaps[book].outdated = true;
+      if ($<HTMLInputElement>("auto-pages").checked) schedulePagination(book);
+    }
     // the build has the saved files now: their live layouts are no longer needed, unsaved ones still are
     for (const ch of chapters) if (ch.info.book === book && !isDirty(ch)) live.delete(ch.info.file);
   }
@@ -1265,6 +1389,7 @@ async function start() {
   ctx.render = md => host.render(md);
   await loadBookStyles(course.assetBase);
   await loadBookConfig();
+  course.chapters = orderChapters(course.chapters);
   await loadHighlightConfig().catch(e => toast(String(e.message || e), "error"));
   await loadStatus().catch(e => toast(String(e.message || e), "error"));
   pillCtx.open = pickStatus;

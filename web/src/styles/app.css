@@ -280,3 +280,18 @@ input[type=checkbox] { accent-color: var(--teal); }
 .seg button + button { border-left: 0; }
 .seg button:hover { background: var(--bg3); }
 .seg button[aria-pressed="true"] { background: var(--teal); border-color: var(--teal); color: #fff; }
+
+/* reordering chapters: drag a chapter row in the outline */
+.ch-row[draggable="true"] { position: relative; }
+.ch-row.dragging { opacity: .45; }
+.ch-row.drop-before::before, .ch-row.drop-after::after {
+  content: ""; position: absolute; left: 6px; right: 6px; height: 2px; border-radius: 1px; background: var(--teal); pointer-events: none;
+}
+.ch-row.drop-before::before { top: -2px; }
+.ch-row.drop-after::after { bottom: -2px; }
+/* chapters not in the book (book.yaml chapters:), and the drop target to leave one out */
+.excl-title { margin: 10px 8px 4px; padding: 5px 8px; font-size: 11px; color: var(--text2); border-top: 1px dashed var(--line, #c9cfd6); }
+.excl-title.empty { display: none; }
+#outline.dragging-ch .excl-title.empty { display: block; border: 1px dashed var(--line, #c9cfd6); border-radius: 7px; text-align: center; }
+.excl-title.drop-on { background: var(--bg3); color: var(--text); border-color: var(--teal); }
+.ch.excluded > .ch-row { color: var(--text2); font-weight: 500; font-style: italic; opacity: .75; }

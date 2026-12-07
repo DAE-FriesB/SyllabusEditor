@@ -2,7 +2,7 @@
 // under `npm run dev` it is the Vite dev server (vite.config.ts), so the UI can be tested in a browser.
 
 export type Book = "syllabus" | "exercises";
-export interface ChapterInfo { file: string; name: string; book: Book }
+export interface ChapterInfo { file: string; name: string; book: Book; excluded?: boolean }   // excluded: not in book.yaml `chapters:` (set by the editor)
 export interface CourseInfo {
   root: string;
   title: string;

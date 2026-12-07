@@ -13,6 +13,9 @@ export interface CourseInfo {
 export interface GitFile { path: string; status: string }
 export interface GitStatus { branch: string; ahead: number; behind: number; files: GitFile[]; error?: string }
 export interface PageMap { stamp: string; pages: Record<string, number>; total: number }
+/** where a page starts: after the heading `after` (uid), at the heading `heading`, at the image `img`
+ *  or at the text whose letters/digits (lowercase) begin with `text` */
+export interface PageBreak { page: number; after: string; heading: string; text: string; img: string }
 type BaseJob = "draft" | "web" | "pdf" | "all" | "check" | "pages";
 /** "all" etc. build the syllabus, "ex-all" etc. the exercises (python build.py exercises all) */
 export type JobKind = BaseJob | `ex-${BaseJob}`;
@@ -85,6 +88,9 @@ export const host = {
   run: (kind: JobKind) => call<number>("run", { kind }),
   cancel: (job: number) => call<void>("cancel", { job }),
   pageMap: (book: Book) => call<PageMap | null>("pageMap", { book }),
+  pageBreaks: (book: Book) => call<PageBreak[] | null>("pageBreaks", { book }),
+  /** build.py chapter-preview: the print HTML of one chapter (its unsaved text); returns its path in the course */
+  chapterPreview: (book: Book, file: string, text: string) => call<string>("chapterPreview", { book, file, text }),
   openPath: (file: string) => call<void>("openPath", { file }),
   saveImage: (name: string, base64: string) => call<string>("saveImage", { name, base64 }),
   pickImage: () => call<string | null>("pickImage"),

@@ -109,8 +109,10 @@
     <span id="s-pos"></span>
     <span class="tb-spacer"></span>
     <span id="s-job"></span>
-    <label id="s-auto" class="switch" title="Re-run pagination in the background after saving, so page numbers stay current"><input type="checkbox" id="auto-pages"><i></i> auto page numbers</label>
+    <label id="s-auto" class="switch" title="Keep page numbers and breaks current: the chapter you edit is laid out again a moment after you type (about a second), and a full pagination runs in the background after saving"><input type="checkbox" id="auto-pages"><i></i> auto page numbers</label>
     <span id="s-pages"></span>
+    <span id="s-breaks" class="seg" role="group" title="Page breaks of the last pagination, in the text">page breaks
+      <button data-pb="none" title="No breaks: page numbers next to the headings">none</button><button data-pb="line" title="A dashed line where a page starts">line</button><button data-pb="full" title="A gap between the pages, as separate sheets">full</button></span>
   </footer>
 </div>
 <script type="module" src="./src/main.ts"></script>

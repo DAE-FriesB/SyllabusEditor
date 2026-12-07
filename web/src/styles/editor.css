@@ -77,7 +77,7 @@
 
 /* review status pill (status.yaml) in the right page margin */
 #editor .status-pill {
-  position: absolute; right: -24mm; top: 50%; transform: translateY(-50%); max-width: 21mm;
+  position: absolute; right: -21mm; top: 50%; transform: translateY(-50%); max-width: 18mm;
   font: 600 7pt/1 "Segoe UI", sans-serif; letter-spacing: 0; text-transform: none; font-style: normal;
   padding: 3px 6px; border-radius: 999px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   cursor: pointer; user-select: none; box-shadow: 0 0 0 1px rgba(0,0,0,.06); transition: opacity .12s, filter .12s;
@@ -103,3 +103,18 @@
 #editor .link-line.gap .lk-edit { border-color: #eaa29c; color: #c9473e; }
 #editor .link-line.quiet { opacity: 0; transition: opacity .12s; height: 0; margin: 0; overflow: visible; position: relative; top: -2pt; }
 #editor :is(h1, h2, h3, h4, h5, h6):hover + .link-line.quiet, #editor .link-line.quiet:hover { opacity: 1; }
+
+/* page breaks of the last pagination (pageBreaks.ts); with breaks shown, the badges next to headings go */
+#editor.pb-shown .page-badge { display: none; }
+#editor .page-break { display: block; position: relative; user-select: none; text-indent: 0; white-space: normal; }
+#editor .pb-label { font: 400 8pt/1 "Segoe UI", sans-serif; color: #9aa3ad; letter-spacing: 0; text-transform: none; font-style: normal; font-weight: 400; }
+#editor .pb-line { height: 0; margin: 6pt 0; border-top: 1px dashed #7d8794; }
+#editor .pb-line.pb-inline { margin: 3pt 0; }
+#editor .pb-line .pb-label { position: absolute; left: -22mm; top: 0; transform: translateY(-50%); width: 17mm; text-align: right; }
+#editor .pb-full {
+  height: 5mm; margin: 4pt 0; background: var(--canvas, #11142a);
+  box-shadow: inset 0 3px 3px -3px rgba(0,0,0,.4), inset 0 -3px 3px -3px rgba(0,0,0,.4);
+}
+/* a gap in a code block reaches out to the sheet's edges (code wraps here, so nothing needs scrolling) */
+#editor pre:has(.pb-full) { overflow: visible; }
+#editor .pb-full .pb-label { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: #7d83a6; }

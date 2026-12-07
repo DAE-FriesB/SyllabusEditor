@@ -24,6 +24,9 @@ import { openStatusMenu, statusSettings } from "./ui/statusUi";
 import { parse as parseYaml } from "yaml";
 import { linkPlugin, refreshLinks, linkCtx, linkKey } from "./editor/linkLines";
 import { highlightPlugin, loadHighlightConfig } from "./editor/highlight";
+import { pageBreakPlugin, setPageBreaks, type BreakStyle } from "./editor/pageBreaks";
+import type { PageBreak } from "./bridge";
+import { layoutChapter, type ChapterLayout } from "./livePages";
 import { loadLinks, saveLinksNow, setLinkLabels, onLinksChange, coverage, gapIndexes } from "./links";
 import { sectionsOf, type Section } from "./suggest";
 import { pickTheory, linkOverview, type LinkEnv } from "./ui/linkUi";
@@ -52,10 +55,20 @@ let view: EditorView;
 // page numbers per book, from the last pagination (dist/index.html, dist-exercises/index.html)
 const BOOKS: Book[] = ["syllabus", "exercises"];
 const BOOK_LABEL: Record<Book, string> = { syllabus: "Syllabus", exercises: "Exercises" };
-const pageMaps: Record<Book, { pages: Record<string, number>; stamp: string; outdated: boolean }> = {
-  syllabus: { pages: {}, stamp: "", outdated: false }, exercises: { pages: {}, stamp: "", outdated: false },
+const pageMaps: Record<Book, { pages: Record<string, number>; stamp: string; outdated: boolean; total: number }> = {
+  syllabus: { pages: {}, stamp: "", outdated: false, total: 0 }, exercises: { pages: {}, stamp: "", outdated: false, total: 0 },
 };
-const pagesOf = (ch: Chapter) => pageMaps[ch.info.book].pages;
+// live pagination (livePages.ts): file -> its chapter laid out on its own, from the text it had then
+const live = new Map<string, ChapterLayout & { text: string }>();
+// what is shown: the last build, with the live chapters put in and the chapters after them shifted (compose)
+const shown: Record<Book, { pages: Record<string, number>; breaks: PageBreak[] }> = {
+  syllabus: { pages: {}, breaks: [] }, exercises: { pages: {}, breaks: [] },
+};
+const pagesOf = (ch: Chapter) => shown[ch.info.book].pages;
+// where every page starts (last pagination), drawn in the text as page breaks; style from the status-bar toggle
+const pageBreaks: Record<Book, PageBreak[]> = { syllabus: [], exercises: [] };
+const BREAK_STYLES: BreakStyle[] = ["none", "line", "full"];
+let breakStyle: BreakStyle = BREAK_STYLES.find(s => s === localStorage.getItem("pageBreaks")) || "none";
 /** per book, from its book.yaml (build.py reads the same keys): number of the first chapter, name of the PDF */
 const bookCfg: Record<Book, { first: number; pdf: string }> = { syllabus: { first: 1, pdf: "book.pdf" }, exercises: { first: 1, pdf: "" } };
 async function loadBookConfig() {
@@ -124,6 +137,7 @@ function makeState(ch: Chapter, doc: PMNode): EditorState {
     plugins: plugins(() => save(current), [
       uidPlugin(u => uidTakenElsewhere(ch, u)), statusPlugin(), linkPlugin(ch.info.book), highlightPlugin(),
       ...(ch.numbered ? [numberingPlugin(h1Before(ch), pagesOf(ch))] : []),
+      pageBreakPlugin(shown[ch.info.book].breaks, breakStyle),
     ]),
   });
 }
@@ -273,7 +287,7 @@ function createView() {
       view.updateState(st);
       if (current) {
         current.state = st;
-        if (tr.docChanged) markDirtySoon();
+        if (tr.docChanged) { markDirtySoon(); scheduleLive(); }
       }
       updateToolbar();
       if (tr.docChanged || tr.selectionSet) updatePosSoon();
@@ -431,7 +445,7 @@ async function saveAll(quiet = false) {
 }
 
 function afterSave(ch: Chapter) {
-  pageMaps[ch.info.book].outdated = true;
+  pageMaps[ch.info.book].outdated = !live.has(ch.info.file);
   renderOutline();
   updateTitle();
   updatePagesStatus();
@@ -710,12 +724,17 @@ function wireToolbar() {
   $("log-close").onclick = () => { $("log").hidden = true; };
   $("log-cancel").onclick = () => { if (shownJob) host.cancel(shownJob); };
 
-  $("source").addEventListener("input", () => { updateTitle(); renderOutlineSoon(); });
+  $("source").addEventListener("input", () => { updateTitle(); renderOutlineSoon(); scheduleLive(); });
   $("search").addEventListener("input", () => renderOutline());
 
   const auto = $<HTMLInputElement>("auto-pages");
   auto.checked = localStorage.getItem("autoPages") === "1";
-  auto.onchange = () => { localStorage.setItem("autoPages", auto.checked ? "1" : "0"); if (auto.checked) for (const b of BOOKS) if (pageMaps[b].outdated) schedulePagination(b); };
+  auto.onchange = () => {
+    localStorage.setItem("autoPages", auto.checked ? "1" : "0");
+    if (auto.checked) { for (const b of BOOKS) if (pageMaps[b].outdated) schedulePagination(b); scheduleLive(0); }
+  };
+  for (const b of document.querySelectorAll<HTMLButtonElement>("#s-breaks button")) b.onclick = () => setBreakStyle(b.dataset.pb as BreakStyle);
+  setBreakStyle(breakStyle);
 
   document.addEventListener("keydown", e => {
     const mod = e.ctrlKey || e.metaKey;
@@ -785,18 +804,119 @@ async function refreshPageMap(books: Book[] = BOOKS) {
     const pm = await host.pageMap(book).catch(() => null);
     pageMaps[book].pages = pm?.pages || {};
     pageMaps[book].stamp = pm?.stamp || "";
+    pageMaps[book].total = pm?.total || 0;
+    pageBreaks[book] = (await host.pageBreaks(book).catch(() => null)) || [];
+    // the build has the saved files now: their live layouts are no longer needed, unsaved ones still are
+    for (const ch of chapters) if (ch.info.book === book && !isDirty(ch)) live.delete(ch.info.file);
   }
+  applyPages(books);
+}
+
+/** the last build with the live chapters put in: a live chapter brings its own pages and breaks, and the
+ *  chapters after it (syllabus) move by the pages it gained or lost. Exercises: every file is its own PDF. */
+function compose(book: Book) {
+  const base = pageMaps[book].pages, split = book === "exercises";
+  const pages: Record<string, number> = { ...base };
+  let breaks = [...pageBreaks[book]];
+  const files = chapters.filter(c => c.info.book === book && c.numbered && c.state).map(c => {
+    const nums = headings(c.state!.doc, h1Before(c)).map(h => h.number).filter((n): n is string => !!n);
+    const known = nums.map(n => base[n]).filter(p => p !== undefined);
+    return { c, nums, uids: uidsOf(c), start: known.length ? Math.min(...known) : undefined };
+  });
+  let delta = 0;
+  files.forEach((f, i) => {
+    const mine = (b: PageBreak) => f.uids.has(b.heading) || (!b.heading && f.uids.has(b.after));
+    const lv = live.get(f.c.info.file);
+    const start = split ? 1 : f.start;
+    if (lv && start !== undefined) {
+      const next = files.slice(i + 1).find(x => x.start !== undefined)?.start ?? pageMaps[book].total + 1;
+      const at = (p: number) => start + delta + p - 1;
+      for (const n of f.nums) delete pages[n];
+      for (const [n, p] of Object.entries(lv.pages)) pages[n] = at(p);
+      breaks = breaks.filter(b => !mine(b)).concat(lv.breaks.map(b => ({ ...b, page: at(b.page) })));
+      if (!split) delta += lv.count - (next - start);
+    } else if (delta) {
+      for (const n of f.nums) if (base[n] !== undefined) pages[n] = base[n] + delta;
+      breaks = breaks.map(b => mine(b) ? { ...b, page: b.page + delta } : b);
+    }
+  });
+  return { pages, breaks };
+}
+
+/** show the page numbers and breaks (compose) in every file and the outline */
+function applyPages(books: Book[] = BOOKS) {
+  for (const b of books) shown[b] = compose(b);
   for (const ch of chapters) {
-    if (ch.state && ch.numbered && books.includes(ch.info.book)) ch.state = ch.state.apply(setNumbering(ch.state, { pages: pagesOf(ch) }));
+    if (!ch.state || !books.includes(ch.info.book)) continue;
+    if (ch.numbered) ch.state = ch.state.apply(setNumbering(ch.state, { pages: pagesOf(ch) }));
+    ch.state = ch.state.apply(setPageBreaks(ch.state, { breaks: shown[ch.info.book].breaks }));
   }
   if (current?.state && current.mode === "visual") view.updateState(current.state);
   updatePagesStatus();
   renderOutline();
 }
 
+// ------------------------------------------------------------------ live pagination of the chapter being edited
+let liveTimer = 0, liveBusy = false;
+/** lay out the current chapter again a moment after an edit (auto page numbers on) */
+function scheduleLive(delay = 700) {
+  clearTimeout(liveTimer);
+  if (!$<HTMLInputElement>("auto-pages").checked) return;
+  liveTimer = window.setTimeout(runLive, delay);
+}
+async function runLive() {
+  const ch = current;
+  if (!ch || !ch.numbered) return;
+  const book = ch.info.book;
+  if (book === "syllabus" && !pageMaps[book].stamp) return;           // no build yet: nothing to shift from
+  if (liveBusy) { scheduleLive(400); return; }
+  const text = currentMarkdown(ch);
+  if (live.get(ch.info.file)?.text === text) return;
+  if (!live.has(ch.info.file) && !isDirty(ch)) return;                 // unchanged since the build
+  liveBusy = true;
+  updatePagesStatus();
+  try {
+    const t0 = performance.now();
+    const lay = await layoutChapter(book, ch.info.file, text, course.assetBase);
+    live.set(ch.info.file, { ...lay, text });
+    liveMs = Math.round(performance.now() - t0);
+    liveError = "";
+    console.info(`live pagination ${ch.info.file}: ${liveMs} ms (HTML ${lay.ms.html} ms, paged.js ${lay.ms.layout} ms), ${lay.count} pages`);
+    applyPages([book]);
+  } catch (e: any) {
+    console.warn("live pagination failed", e);
+    liveError = String(e?.message || e).split("\n")[0] || "unknown error";
+  } finally {
+    liveBusy = false;
+    updatePagesStatus();
+  }
+}
+let liveMs = 0, liveError = "";
+
+/** page breaks in the text: none (page numbers next to the headings), a dashed line, or a gap between sheets */
+function setBreakStyle(style: BreakStyle) {
+  breakStyle = style;
+  localStorage.setItem("pageBreaks", style);
+  for (const b of document.querySelectorAll<HTMLButtonElement>("#s-breaks button")) b.setAttribute("aria-pressed", String(b.dataset.pb === style));
+  $("editor").classList.toggle("pb-shown", style !== "none");          // the breaks show the pages: no badges
+  for (const ch of chapters) if (ch.state) ch.state = ch.state.apply(setPageBreaks(ch.state, { style }));
+  if (current?.state && current.mode === "visual") view.updateState(current.state);
+}
+
 function updatePagesStatus() {
   const el = $("s-pages");
   const book = curBook(), pm = pageMaps[book];
+  if (liveBusy) { el.innerHTML = '<span class="spin"></span>laying out this chapter…'; return; }
+  const cur = current && live.get(current.info.file);
+  if (cur) {                                                           // this chapter: live
+    const fresh = cur.text === currentMarkdown(current!);
+    el.textContent = `pages: live${fresh ? ` · ${(liveMs / 1000).toFixed(1)} s` : " · updating after your edits"}`;
+    el.title = `This chapter was laid out in the editor in ${(liveMs / 1000).toFixed(1)} s ` +
+      `(HTML ${(cur.ms.html / 1000).toFixed(1)} s, paged.js ${(cur.ms.layout / 1000).toFixed(1)} s); the others come from the last build` +
+      (pm.stamp ? ` (${new Date(pm.stamp).toLocaleString()})` : "") + ", moved by the pages this chapter gained or lost.";
+    return;
+  }
+  if (liveError) { el.textContent = "live pagination failed"; el.title = liveError; return; }
   const running = [...jobs.values()].some(j => jobBook(j.kind) === book && paginates(j.kind));
   if (running) { el.innerHTML = '<span class="spin"></span>updating page numbers…'; return; }
   if (!pm.stamp) { el.textContent = `no page numbers yet (Build → ${book === "exercises" ? "PDFs" : "Website"})`; return; }

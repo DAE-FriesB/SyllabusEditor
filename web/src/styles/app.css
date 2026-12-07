@@ -270,3 +270,13 @@ input[type=checkbox] { accent-color: var(--teal); }
 .modal:has(.link-picker, .link-overview, .status-settings) { width: auto; max-width: 92vw; }
 .link-picker .hint { margin: 0; }
 .link-overview .lo-none { color: var(--muted); }
+
+/* segmented toggle (status bar: page breaks) */
+.seg { display: inline-flex; align-items: center; gap: 0; color: var(--text2); white-space: nowrap; }
+#s-auto, #s-pages { white-space: nowrap; }
+.seg button { margin: 0; padding: 1px 8px; border: 1px solid var(--line-strong); background: transparent; color: var(--text2); font-size: 11.5px; cursor: pointer; }
+.seg button:first-of-type { margin-left: 8px; border-radius: 6px 0 0 6px; }
+.seg button:last-of-type { border-radius: 0 6px 6px 0; }
+.seg button + button { border-left: 0; }
+.seg button:hover { background: var(--bg3); }
+.seg button[aria-pressed="true"] { background: var(--teal); border-color: var(--teal); color: #fff; }

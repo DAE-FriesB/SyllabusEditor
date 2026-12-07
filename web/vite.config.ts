@@ -27,6 +27,17 @@ function devHost(): Plugin {
   const send = (event: string, data: any) => { for (const c of clients) c.write(`data: ${JSON.stringify({ event, data })}\n\n`); };
   const jobs = new Map<number, ChildProcess>();
   let jobId = 0;
+  // live pagination: build.py's pandoc command per chapter, until what it depends on changes (Host.cs PreviewStamp)
+  const previewCmds = new Map<string, { cmd: string[]; prefix: string; head: string; out: string; stamp: number }>();
+  const previewStamp = () => {
+    let t = 0;
+    const max = (p: string) => { if (existsSync(p)) t = Math.max(t, statSync(p).mtimeMs); };
+    max(join(root, "build.py")); max(join(root, "book.yaml"));
+    const walk = (d: string) => { if (!existsSync(d)) return; max(d);
+      for (const e of readdirSync(d, { withFileTypes: true })) e.isDirectory() ? walk(join(d, e.name)) : max(join(d, e.name)); };
+    for (const d of ["templates", "filters", "chapters", "exercises"]) walk(join(root, d));
+    return t;
+  };
   const safe = (f: string) => { const p = resolve(root, f); if (!p.startsWith(root)) throw new Error("outside course"); return p; };
 
   const api: Record<string, (p: any) => any> = {
@@ -92,6 +103,29 @@ function devHost(): Plugin {
       const f = join(root, "dist", "index.html");
       if (!existsSync(f)) return null;
       return parsePageMap(readFileSync(f, "utf8"), statSync(f).mtime.toISOString());
+    },
+    chapterPreview: async ({ book, file, text }) => {   // one chapter's print HTML (as ChapterPreview in Host.cs)
+      const bookArgs = book === "exercises" ? ["build.py", "exercises"] : ["build.py"];
+      const stamp = previewStamp(), key = `${root}|${book}|${file}`;
+      let pc = previewCmds.get(key);
+      if (!pc || pc.stamp !== stamp) {
+        try {
+          const j = JSON.parse((await run("python", [...bookArgs, "chapter-preview", file, "--command"], root)).trim().split("\n").pop()!);
+          pc = { cmd: j.cmd, prefix: j.prefix || "", head: j.head || "", out: j.out, stamp };
+          previewCmds.set(key, pc);
+        } catch {                                         // an older build.py
+          const out = await run("python", [...bookArgs, "chapter-preview", file, "--stdin"], root, text);
+          return out.trim().split("\n").pop()!.trim();
+        }
+      }
+      await run(pc.cmd[0], pc.cmd.slice(1), root, pc.prefix + text);
+      const f = join(root, pc.out), html = readFileSync(f, "utf8"), at = html.indexOf("</head>");
+      if (at >= 0) writeFileSync(f, html.slice(0, at) + pc.head + "\n" + html.slice(at), "utf8");
+      return pc.out;
+    },
+    pageBreaks: ({ book }) => {          // where every page starts (build.py writes .pagebreaks.json)
+      const f = join(root, book === "exercises" ? "dist-exercises" : "dist", ".pagebreaks.json");
+      return existsSync(f) ? JSON.parse(readFileSync(f, "utf8")).breaks || null : null;
     },
     openPath: () => undefined,
     saveImage: ({ name, base64 }) => {

@@ -111,6 +111,12 @@ public sealed partial class Host : IDisposable
             case "pageMap": return S("book") == "exercises"
                 ? PageMap.ReadJson(Path.Combine(Root, "dist-exercises", "pages.json"))     // one PDF per exercise, no viewer
                 : PageMap.Read(Path.Combine(Root, "dist", "index.html"));
+            case "chapterPreview": return await ChapterPreview(S("book"), S("file"), S("text"));
+            case "pageBreaks":                                                               // where every page starts (build.py)
+            {
+                var f = Path.Combine(Root, S("book") == "exercises" ? "dist-exercises" : "dist", ".pagebreaks.json");
+                return File.Exists(f) ? JsonNode.Parse(File.ReadAllText(f))?["breaks"]?.DeepClone() : null;
+            }
             case "openPath":
             {
                 var f = S("file");
@@ -138,6 +144,67 @@ public sealed partial class Host : IDisposable
         var full = Path.GetFullPath(Path.Combine(Root, rel.Replace('/', '\\')));
         if (!full.StartsWith(Root + "\\", StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException("path outside the course: " + rel);
         return full;
+    }
+
+    // ------------------------------------------------------------------ live pagination
+    sealed record PreviewCommand(string[] Cmd, string Prefix, string Head, string Out, DateTime Stamp);
+    readonly Dictionary<string, PreviewCommand> _previewCmds = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// One chapter's print HTML (its unsaved text), for the editor's live pagination; returns its path in the course.
+    /// build.py says once how to make it (chapter-preview --command: the pandoc command); after that pandoc runs
+    /// directly, without starting Python, until build.py, its templates or filters, or a chapter file change.
+    /// A course whose build.py doesn't know --command gets the slow way: build.py chapter-preview --stdin.
+    /// </summary>
+    async Task<string> ChapterPreview(string book, string file, string text)
+    {
+        var root = Root;
+        string[] bookArgs = book == "exercises" ? ["build.py", "exercises"] : ["build.py"];
+        var stamp = PreviewStamp(root);
+        var key = root + "|" + book + "|" + file;
+        PreviewCommand? pc;
+        lock (_previewCmds) _previewCmds.TryGetValue(key, out pc);
+        if (pc == null || pc.Stamp != stamp)
+        {
+            pc = null;
+            try
+            {
+                var json = await Proc.Run("python", [.. bookArgs, "chapter-preview", file, "--command"], root, timeout: TimeSpan.FromSeconds(60));
+                var j = JsonNode.Parse(json.Trim().Split('\n').Last())!;
+                pc = new PreviewCommand(j["cmd"]!.AsArray().Select(a => (string)a!).ToArray(),
+                    (string?)j["prefix"] ?? "", (string?)j["head"] ?? "", (string)j["out"]!, stamp);
+            }
+            catch (Exception) { }                                                   // an older build.py
+            if (pc == null)
+            {
+                var outp = await Proc.Run("python", [.. bookArgs, "chapter-preview", file, "--stdin"], root, text, TimeSpan.FromSeconds(60));
+                return outp.Trim().Split('\n').Last().Trim();
+            }
+            lock (_previewCmds) _previewCmds[key] = pc;
+        }
+        await Proc.Run(pc.Cmd[0], pc.Cmd.Skip(1), root, pc.Prefix + text, TimeSpan.FromSeconds(60));
+        var outFile = Path.Combine(root, pc.Out.Replace('/', '\\'));
+        var html = await File.ReadAllTextAsync(outFile, Encoding.UTF8);
+        var at = html.IndexOf("</head>", StringComparison.Ordinal);
+        if (at >= 0) await File.WriteAllTextAsync(outFile, html.Insert(at, pc.Head + "\n"), new UTF8Encoding(false));
+        return pc.Out;
+    }
+
+    /// <summary>the newest change to what the pandoc command depends on</summary>
+    static DateTime PreviewStamp(string root)
+    {
+        var t = DateTime.MinValue;
+        void Max(string f) { if (File.Exists(f)) { var m = File.GetLastWriteTimeUtc(f); if (m > t) t = m; } }
+        Max(Path.Combine(root, "build.py"));
+        Max(Path.Combine(root, "book.yaml"));
+        foreach (var dir in new[] { "templates", "filters", "chapters", "exercises" })
+        {
+            var d = Path.Combine(root, dir);
+            if (!Directory.Exists(d)) continue;
+            var m =Directory.GetLastWriteTimeUtc(d); if (m > t) t = m;       // a file added or removed
+            foreach (var f in Directory.EnumerateFiles(d, "*", SearchOption.AllDirectories)) Max(f);
+        }
+        return t;
     }
 
     // ------------------------------------------------------------------ course

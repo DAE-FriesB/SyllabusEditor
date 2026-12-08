@@ -8,7 +8,7 @@ import { Plugin, PluginKey } from "prosemirror-state";
 import { Decoration, DecorationSet, type EditorView } from "prosemirror-view";
 import type { Node as PMNode } from "prosemirror-model";
 import { ctx } from "./nodeviews";
-import { isCSharp, csIsCall, csMemberNames, csTypeRanges, csConfigFrom, emptyCsConfig, type CsConfig } from "./csTypes";
+import { isCSharp, csIsCall, csMemberNames, csTypeRanges, csKeywordRanges, csConfigFrom, emptyCsConfig, type CsConfig } from "./csTypes";
 import { parse as parseYaml } from "yaml";
 import { host } from "../bridge";
 
@@ -54,7 +54,8 @@ function build(doc: PMNode, old: DecorationSet): DecorationSet {
     }
     if (cs && toks.length) {                                           // not when pandoc did not colour it
       const free = (a: number, b: number) => !toks.some(([x, y]) => x < b && a < y);
-      for (const [a, b] of csTypeRanges(node.textContent, free, members, csConfig)) decos.push(Decoration.inline(pos + 1 + a, pos + 1 + b, { class: "dt" }));
+      for (const [a, b] of csTypeRanges(text, free, members, csConfig)) decos.push(Decoration.inline(pos + 1 + a, pos + 1 + b, { class: "dt" }));
+      for (const [a, b] of csKeywordRanges(text, free, csConfig)) decos.push(Decoration.inline(pos + 1 + a, pos + 1 + b, { class: "kw" }));
     }
   }
   return DecorationSet.create(doc, decos);

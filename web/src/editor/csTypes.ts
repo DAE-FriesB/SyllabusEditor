@@ -10,7 +10,8 @@
 // and not after a dot (a member: .Singleton), not before ( (a method: Instantiate(), which pandoc colours),
 // not on using/namespace lines, not ALL_CAPS (constants), and not `Model.Id` when Model is declared or
 // assigned as a field/property somewhere in the file's code.
-// Corrections per course come from the course's syntaxhighlighting.yaml (csharp: types / dual / not_types).
+// Corrections per course come from the course's syntaxhighlighting.yaml (csharp: types / dual / not_types),
+// and keywords pandoc's highlighter misses (csharp: keywords: async, await...).
 
 const TYPE_KW = new Set(["new", "class", "struct", "interface", "enum", "record", "typeof", "is", "as", "where", "default", "sizeof", "stackalloc"]);
 
@@ -19,8 +20,9 @@ export interface CsConfig {
   types: Set<string>;                 // always a type (Debug, Random...), even when a member has the name
   dual: Map<string, Set<string>>;     // type and property (NetworkManager): before a dot a type only with these members
   notTypes: Set<string>;              // never a type
+  keywords: Set<string>;              // keywords pandoc leaves plain (async, await)
 }
-export const emptyCsConfig = (): CsConfig => ({ types: new Set(), dual: new Map(), notTypes: new Set() });
+export const emptyCsConfig = (): CsConfig => ({ types: new Set(), dual: new Map(), notTypes: new Set(), keywords: new Set() });
 
 /** parsed YAML (the whole file) -> its csharp: section */
 export function csConfigFrom(y: any): CsConfig {
@@ -29,6 +31,7 @@ export function csConfigFrom(y: any): CsConfig {
   return {
     types: list(c.types),
     notTypes: list(c.not_types),
+    keywords: list(c.keywords),
     dual: new Map(Object.entries(c.dual && typeof c.dual === "object" ? c.dual : {}).map(([k, v]) => [k, list(v)])),
   };
 }
@@ -67,6 +70,17 @@ export function csMemberNames(text: string): Set<string> {
 const CS_NOISE = /\/\/[^\n]*|\/\*[\s\S]*?\*\/|@?"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'/g;
 /** text with comments and string/char literals blanked (same length), so they give no context */
 const codeOnly = (text: string) => text.replace(CS_NOISE, s => s.replace(/[^\n]/g, " "));
+
+/** [start, end] of the keywords pandoc doesn't know (cfg.keywords): as words, not after a dot, not in comments
+ *  or strings; free(a, b) as in csTypeRanges (the same as cs_keyword_ranges in build.py) */
+export function csKeywordRanges(text: string, free: (a: number, b: number) => boolean, cfg: CsConfig = emptyCsConfig()): [number, number][] {
+  if (!cfg.keywords.size) return [];
+  const esc = (w: string) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const pat = new RegExp(`(?<![\\w.$@])(?:${[...cfg.keywords].sort((a, b) => b.length - a.length).map(esc).join("|")})\\b`, "g");
+  const out: [number, number][] = [];
+  for (const m of codeOnly(text).matchAll(pat)) { const a = m.index!, b = a + m[0].length; if (free(a, b)) out.push([a, b]); }
+  return out;
+}
 
 /** [start, end] of the type names in C# code; free(a, b): the range is not coloured yet */
 export function csTypeRanges(text: string, free: (a: number, b: number) => boolean, members: Set<string> = new Set(),
